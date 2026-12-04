@@ -895,10 +895,14 @@ fn chat_changes(
     local_raw: &[Raw],
     unchanged_ancestors: &HashSet<String>,
     match_sender: bool,
+    original_chat: Option<&str>,
 ) -> (HashSet<String>, HashSet<String>) {
     let mut selected = HashSet::new();
     let mut review = HashSet::new();
     for (id, incoming) in source {
+        if original_chat.is_some_and(|target| target != id) {
+            continue;
+        }
         match local.get(id) {
             None => {
                 selected.insert(id.clone());
@@ -1046,6 +1050,7 @@ fn merge(
     all_ids: &HashSet<String>,
     workspaces: &Path,
     projects: &ProjectFolders,
+    import_project_metadata: bool,
 ) -> Result<()> {
     let mut connection = codex::connect(&candidate.join(codex::DATABASES[0]))?;
     connection.execute(
@@ -1097,13 +1102,15 @@ fn merge(
     for id in all_ids {
         tx.execute("INSERT INTO physical VALUES(?)", [id])?;
     }
-    for table in ["projects", "project_roots", "thread_sections"] {
-        ensure_schema(&tx, "main", "incoming", table)?;
-        if table != "project_roots" {
-            tx.execute(
-                &format!("INSERT OR IGNORE INTO {table} SELECT * FROM incoming.{table}"),
-                [],
-            )?;
+    if import_project_metadata {
+        for table in ["projects", "project_roots", "thread_sections"] {
+            ensure_schema(&tx, "main", "incoming", table)?;
+            if table != "project_roots" {
+                tx.execute(
+                    &format!("INSERT OR IGNORE INTO {table} SELECT * FROM incoming.{table}"),
+                    [],
+                )?;
+            }
         }
     }
     let mut roots = HashMap::new();
@@ -1111,7 +1118,10 @@ fn merge(
         roots.entry(id).or_insert(path);
     }
     let existing = roots.keys().cloned().collect::<HashSet<_>>();
-    for (id, position, path) in incoming_roots {
+    for (id, position, path) in incoming_roots
+        .into_iter()
+        .filter(|_| import_project_metadata)
+    {
         if existing.contains(&id) {
             continue;
         }
@@ -1561,6 +1571,7 @@ pub fn repair_received_images(home: &Path, base: &Path, snapshot: &str) -> Resul
 pub struct RestoreOptions<'a> {
     pub match_sender: bool,
     pub projects_folder: Option<&'a Path>,
+    pub original_chat: Option<&'a str>,
 }
 
 pub fn apply(
@@ -1582,6 +1593,63 @@ pub fn apply(
         progress,
         codex::is_open,
     )
+}
+
+pub fn update_original_chat(
+    home: &Path,
+    base: &Path,
+    snapshot: &str,
+    id: &str,
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
+) -> Result<String> {
+    ensure!(
+        !codex::is_open()?,
+        "Fully quit Codex before updating the original chat."
+    );
+    ensure!(
+        !base.join("INSTALL-IN-PROGRESS.json").exists(),
+        "A previous BTWN restore needs attention before updating this chat."
+    );
+    ensure!(!snapshot.contains(['/', '\\']), "Invalid snapshot name");
+    ensure!(uuid::Uuid::parse_str(id).is_ok(), "Invalid chat ID");
+    let download = scoped(&base.join("Incoming"), snapshot)?;
+    let report = scoped(&base.join("Received"), snapshot)?.join("DONE.json");
+    ensure!(
+        report.is_file(),
+        "Complete this transfer before updating the original chat."
+    );
+    let pointer: Pointer = read(&download.join("CURRENT.json"))?;
+    ensure!(
+        pointer.snapshot == snapshot,
+        "The received snapshot name does not match."
+    );
+    let resolution = scoped(&base.join("Original chats"), id)?;
+    let summary = apply(
+        &download,
+        home,
+        &resolution,
+        crate::lan::PC,
+        RestoreOptions {
+            match_sender: true,
+            projects_folder: None,
+            original_chat: Some(id),
+        },
+        &|_, _| anyhow::bail!("Unexpected file transfer while updating the original chat"),
+        progress,
+    )?;
+    let receipt: Value = read(&scoped(&resolution.join("Received"), snapshot)?.join("DONE.json"))?;
+    let images = match repair_received_images(home, base, snapshot) {
+        Ok(count) => format!("{count} image links reconnected."),
+        Err(error) => format!("Image repair needs attention. {error:#}"),
+    };
+    let preserved = receipt["backup"]
+        .as_str()
+        .map_or_else(String::new, |folder| {
+            format!("\nVerified laptop backup: {folder}")
+        });
+    Ok(format!(
+        "{summary}\nOriginal chat ID: {id}{preserved}\n{images}"
+    ))
 }
 
 pub fn confirmed(
@@ -1612,6 +1680,7 @@ fn cached_receipt(
     let destination = options.projects_folder.map(windows_path);
     if (file == "DONE.json" && receipt["attachment_links_version"].as_u64() != Some(1))
         || receipt["match_sender"].as_bool() != Some(options.match_sender)
+        || receipt["original_chat"].as_str() != options.original_chat
         || receipt["projects_folder"].as_str() != destination.as_deref()
         || receipt["installed_revision"].as_str() != Some(revision(home)?.as_str())
     {
@@ -1693,6 +1762,17 @@ fn finish_files(
     progress: &(impl Fn(&str) -> Result<()> + Sync),
     is_open: &impl Fn() -> Result<bool>,
 ) -> Result<String> {
+    if options.original_chat.is_some() {
+        receipt["attachment_links_version"] = json!(1);
+        write(
+            &scoped(&backup_base.join("Received"), snapshot)?.join("DONE.json"),
+            &receipt,
+        )?;
+        return Ok(receipt["summary"]
+            .as_str()
+            .unwrap_or("Original chat verified")
+            .to_owned());
+    }
     progress("Chats and sidebar verified · copying project files")?;
     let (added, conflicts) = add_project_files(
         download,
@@ -1873,6 +1953,12 @@ fn apply_checked(
     for (id, _, _) in &registered {
         known.entry(id.clone()).or_default();
     }
+    if let Some(id) = options.original_chat {
+        ensure!(
+            source_tokens.contains_key(id) && known.contains_key(id),
+            "The original chat must exist on both computers."
+        );
+    }
     let unchanged = unchanged_ancestors(
         &source_tokens,
         &known,
@@ -1887,13 +1973,22 @@ fn apply_checked(
         &local_raw,
         &unchanged,
         options.match_sender,
+        options.original_chat,
     );
+    if let Some(id) = options.original_chat {
+        ensure!(
+            !review.contains(id),
+            "The original chat shares a history file with a separate laptop chat. Both were kept."
+        );
+    }
     let project_folders = ProjectFolders::for_profile(home, options.projects_folder)?;
     let manifest = sidebar::MANIFESTS
         .into_iter()
         .find(|name| index.files.iter().any(|row| row.path == *name));
-    let has_sidebar = manifest.is_some();
-    let layout = if let Some(manifest) = manifest {
+    let has_sidebar = manifest.is_some() && options.original_chat.is_none();
+    let layout = if options.original_chat.is_some() {
+        sidebar::Sidebar::default()
+    } else if let Some(manifest) = manifest {
         read(&root.join(manifest))?
     } else {
         sidebar::export(None, &incoming.join(codex::DATABASES[0]))?
@@ -1934,7 +2029,7 @@ fn apply_checked(
             previous_versions.len()
         ));
     }
-    let mut receipt = json!({"chats":remote_ids.len(),"chat_conflicts":review.len(),"reviewed_ids":review,"backup":base,"profile":windows_path(home),"summary":summary,"sidebar_verified":has_sidebar,"match_sender":options.match_sender,"projects_folder":options.projects_folder.map(windows_path)});
+    let mut receipt = json!({"chats":remote_ids.len(),"chat_conflicts":review.len(),"reviewed_ids":review,"backup":base,"profile":windows_path(home),"summary":summary,"sidebar_verified":has_sidebar,"match_sender":options.match_sender,"projects_folder":options.projects_folder.map(windows_path),"original_chat":options.original_chat});
     if remote_ids.is_empty() && layout.is_empty() {
         guard.check(home, &is_open)?;
         receipt["backup"] = Value::Null;
@@ -1994,16 +2089,21 @@ fn apply_checked(
         &all_ids,
         &received.join("Workspaces"),
         &project_folders,
+        options.original_chat.is_none(),
     )?;
     let before_sidebar = sidebar::state(home)?;
     let source_ids = source_tokens.keys().cloned().collect::<HashSet<_>>();
-    let merged_sidebar = sidebar::apply(
-        &layout,
-        home,
-        &mut codex::connect(&candidate.join(codex::DATABASES[0]))?,
-        before_sidebar.clone(),
-        &source_ids,
-    )?;
+    let merged_sidebar = if options.original_chat.is_some() {
+        before_sidebar.clone()
+    } else {
+        sidebar::apply(
+            &layout,
+            home,
+            &mut codex::connect(&candidate.join(codex::DATABASES[0]))?,
+            before_sidebar.clone(),
+            &source_ids,
+        )?
+    };
     let mut protected = local_tokens
         .iter()
         .filter(|(id, _)| local_only.contains(*id))
@@ -2029,7 +2129,10 @@ fn apply_checked(
     );
     for (id, expected) in source_tokens
         .iter()
-        .filter(|(id, _)| remote_ids.contains(*id) || options.match_sender && !review.contains(*id))
+        .filter(|(id, _)| {
+            remote_ids.contains(*id)
+                || options.original_chat.is_none() && options.match_sender && !review.contains(*id)
+        })
         .chain(protected.iter())
     {
         ensure!(
@@ -2238,6 +2341,60 @@ fn apply_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Requires two isolated native profile fixtures"]
+    fn native_update_keeps_the_original_chat_id_and_verified_receiver_backup() -> Result<()> {
+        let fixture =
+            PathBuf::from(std::env::var_os("BTWN_ORIGINAL_CHAT_FIXTURE").context("Set fixture")?);
+        let home = fixture.join("profile");
+        let download = fixture.join("download");
+        let backups = fixture.join("recovery");
+        let id = fs::read_to_string(fixture.join("chat-id.txt"))?;
+        let id = id.trim();
+        let ptr: Pointer = read(&download.join("CURRENT.json"))?;
+        let root = scoped(&download.join("Snapshots"), &ptr.snapshot)?;
+        let app = codex::App::locate()?;
+        let charts = Some(HashSet::from([id.to_owned()]));
+        let noop = |_: &str| Ok(());
+        let before = codex::read_profiles(&app, &home, charts.as_ref(), &noop)?;
+        let incoming: BTreeMap<String, Vec<String>> = read(&root.join("HISTORY.json"))?;
+        assert_ne!(before.get(id), incoming.get(id));
+        let summary = apply_checked(
+            &download,
+            &home,
+            &backups,
+            crate::lan::PC,
+            RestoreOptions {
+                match_sender: true,
+                projects_folder: None,
+                original_chat: Some(id),
+            },
+            &|_, _| anyhow::bail!("No file transfers expected"),
+            &noop,
+            || Ok(false),
+        )?;
+        let after = codex::read_profiles(&app, &home, charts.as_ref(), &noop)?;
+        assert_eq!(after.get(id), incoming.get(id));
+        let receipt: Value = read(
+            &backups
+                .join("Received")
+                .join(&ptr.snapshot)
+                .join("DONE.json"),
+        )?;
+        let saved = Path::new(
+            receipt["backup"]
+                .as_str()
+                .context("Missing recovery profile")?,
+        )
+        .join("original");
+        assert_eq!(
+            codex::read_profiles(&app, &saved, charts.as_ref(), &noop)?,
+            before
+        );
+        eprintln!("{summary}");
+        Ok(())
+    }
 
     #[test]
     fn reconnects_only_missing_received_images_and_preserves_message_text() -> Result<()> {
@@ -2501,13 +2658,15 @@ mod tests {
             ("inserted".into(), tokens(&["a", "b", "c"])),
             ("new".into(), tokens(&["new"])),
         ]);
-        let (changes, review) = chat_changes(&incoming, &local, &[], &[], &HashSet::new(), false);
+        let (changes, review) =
+            chat_changes(&incoming, &local, &[], &[], &HashSet::new(), false, None);
         assert_eq!(
             changes,
             HashSet::from(["append".into(), "inserted".into(), "new".into()])
         );
         assert_eq!(review, HashSet::from(["different".into()]));
-        let (changes, review) = chat_changes(&incoming, &local, &[], &[], &HashSet::new(), true);
+        let (changes, review) =
+            chat_changes(&incoming, &local, &[], &[], &HashSet::new(), true, None);
         assert_eq!(
             changes,
             HashSet::from([
@@ -2518,6 +2677,17 @@ mod tests {
                 "different".into()
             ])
         );
+        assert!(review.is_empty());
+        let (changes, review) = chat_changes(
+            &incoming,
+            &local,
+            &[],
+            &[],
+            &HashSet::new(),
+            true,
+            Some("different"),
+        );
+        assert_eq!(changes, HashSet::from(["different".into()]));
         assert!(review.is_empty());
     }
 
@@ -2540,7 +2710,15 @@ mod tests {
         };
         let shared = fork("shared");
         let raw = std::slice::from_ref(&shared);
-        let (selected, review) = chat_changes(&source, &local, raw, raw, &HashSet::new(), true);
+        let (selected, review) = chat_changes(
+            &source,
+            &local,
+            raw,
+            raw,
+            &HashSet::new(),
+            true,
+            Some("parent"),
+        );
         assert_eq!(selected, HashSet::from(["parent".into(), "shared".into()]));
         assert!(review.is_empty());
         local.insert("only-here".into(), vec![]);
@@ -2551,6 +2729,7 @@ mod tests {
             &[shared.clone(), fork("only-here")],
             &HashSet::new(),
             true,
+            Some("parent"),
         );
         assert!(selected.is_empty());
         assert_eq!(review, HashSet::from(["parent".into(), "shared".into()]));
@@ -2747,6 +2926,7 @@ mod tests {
         let options = RestoreOptions {
             match_sender: true,
             projects_folder: Some(&projects_folder),
+            original_chat: None,
         };
         let early = apply_checked(
             &download,

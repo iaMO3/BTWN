@@ -55,6 +55,8 @@ Project scans skip linked folders and common generated or private files, includi
 
 Install 1.1.4 or later on both PCs for one-way sync. BTWN adds missing chats and updates a shared chat when the incoming history contains the messages you already have. When both copies have different messages, BTWN preserves the local chat and saves the incoming version for review.
 
+BTWN 1.1.6 can resolve a reviewed desktop-to-laptop chat explicitly using `BTWN.exe --update-original-chat <snapshot> <chat-id> <report-path>` on the receiving PC. This uses a completed desktop transfer and keeps a verified backup of the previous laptop profile. Fully quit Codex before running it.
+
 <p align="center">
   <picture>
     <source media="(max-width: 600px)" srcset="assets/transfer-progress-mobile.webp">

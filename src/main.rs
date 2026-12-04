@@ -362,6 +362,7 @@ fn sync(
         let options = backup::RestoreOptions {
             match_sender: false,
             projects_folder,
+            original_chat: None,
         };
         let summary = receive_offer(
             paths,
@@ -1092,6 +1093,49 @@ fn check() -> Result<String> {
 }
 
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).as_deref() == Some("--update-original-chat") {
+        let result = (|| -> Result<String> {
+            let snapshot = std::env::args()
+                .nth(2)
+                .context("Provide the received snapshot name")?;
+            let id = std::env::args()
+                .nth(3)
+                .context("Provide the original chat ID")?;
+            let paths = Paths::new()?;
+            ensure!(
+                paths.source == LAPTOP,
+                "Run this update on the receiving PC."
+            );
+            let _sync = storage::lock(&paths.home.join("sync.lock"))?;
+            let home = codex::home()?;
+            let _profile = storage::lock(
+                &home
+                    .parent()
+                    .context("No Codex profile folder")?
+                    .join("PC-Chat-Repair.lock"),
+            )?;
+            let log = std::env::args_os()
+                .nth(4)
+                .context("Provide a report path")?;
+            backup::update_original_chat(&home, &paths.home, &snapshot, &id, &|status| {
+                fs::write(&log, status)?;
+                Ok(())
+            })
+        })();
+        if let Some(path) = std::env::args_os().nth(4) {
+            let report = match &result {
+                Ok(value) => value.clone(),
+                Err(error) => format!("Stopped: {error:#}"),
+            };
+            if fs::write(path, report).is_err() {
+                std::process::exit(2);
+            }
+        }
+        if result.is_err() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--repair-attachments") {
         let result = (|| -> Result<String> {
             let snapshot = std::env::args()
