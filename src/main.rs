@@ -1092,6 +1092,39 @@ fn check() -> Result<String> {
 }
 
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).as_deref() == Some("--repair-attachments") {
+        let result = (|| -> Result<String> {
+            let snapshot = std::env::args()
+                .nth(2)
+                .context("Provide the received snapshot name")?;
+            let paths = Paths::new()?;
+            let _sync = storage::lock(&paths.home.join("sync.lock"))?;
+            let home = codex::home()?;
+            let _profile = storage::lock(
+                &home
+                    .parent()
+                    .context("No Codex profile folder")?
+                    .join("PC-Chat-Repair.lock"),
+            )?;
+            let count = backup::repair_received_images(&home, &paths.home, &snapshot)?;
+            Ok(format!(
+                "Reconnected {count} image references. You can open Codex."
+            ))
+        })();
+        if let Some(path) = std::env::args_os().nth(3) {
+            let report = match &result {
+                Ok(value) => value.clone(),
+                Err(error) => format!("{error:#}"),
+            };
+            if fs::write(path, report).is_err() {
+                std::process::exit(2);
+            }
+        }
+        if result.is_err() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--check") {
         let result = check();
         let status = match &result {

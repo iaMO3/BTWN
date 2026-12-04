@@ -1418,9 +1418,14 @@ fn add_project_files(
     Ok((added, conflicts))
 }
 
-fn add_assets(data: &Path, received: &Path, fetch: ProjectFetch<'_>) -> Result<usize> {
+fn add_assets(
+    data: &Path,
+    received: &Path,
+    fetch: ProjectFetch<'_>,
+) -> Result<(usize, HashMap<String, String>)> {
     let assets: Vec<Asset> = read(&data.join("ASSETS.json"))?;
     let mut count = 0;
+    let mut paths = HashMap::new();
     for asset in assets {
         let (Some(object), Some(digest)) = (asset.object, asset.sha256) else {
             continue;
@@ -1433,15 +1438,123 @@ fn add_assets(data: &Path, received: &Path, fetch: ProjectFetch<'_>) -> Result<u
             .and_then(|p| p.to_str())
             .unwrap_or("attachment");
         let out = scoped(&received.join("Attachments").join(&digest), name)?;
-        if out.is_file() && hash(&out)? == digest {
-            continue;
+        if !out.is_file() || hash(&out)? != digest {
+            fetch(&source, None)?;
+            let mut input = fs::File::open(&source)?;
+            verified_stream(&mut input, &out, source.metadata()?.len(), &digest)?;
+            count += 1;
         }
-        fetch(&source, None)?;
-        let mut input = fs::File::open(&source)?;
-        verified_stream(&mut input, &out, source.metadata()?.len(), &digest)?;
-        count += 1;
+        paths.insert(
+            codex::logical_path(&windows_path(&original)),
+            windows_path(&out),
+        );
     }
+    Ok((count, paths))
+}
+
+fn reconnect_local_images(
+    home: &Path,
+    paths: &HashMap<String, String>,
+    is_open: &impl Fn() -> Result<bool>,
+) -> Result<usize> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    let mut db = codex::connect(&home.join(codex::DATABASES[1]))?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut count = 0;
+    {
+        let mut items = tx.prepare(
+            "SELECT thread_id, turn_id, item_id, item_json FROM thread_items
+             WHERE item_type = 'userMessage' AND instr(item_json, 'localImage') > 0",
+        )?;
+        let rows = items
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut update = tx.prepare(
+            "UPDATE thread_items SET item_json = ? WHERE thread_id = ? AND turn_id = ? AND item_id = ?",
+        )?;
+        for (thread, turn, item, stored) in rows {
+            let mut message: Value = serde_json::from_str(&stored)?;
+            let Some(content) = message["content"].as_array_mut() else {
+                continue;
+            };
+            let mut changed = false;
+            for attachment in content {
+                if attachment["type"] != "localImage" {
+                    continue;
+                }
+                let Some(old) = attachment["path"].as_str() else {
+                    continue;
+                };
+                if let Some(local) = paths.get(&codex::logical_path(old))
+                    && !Path::new(old).is_file()
+                {
+                    attachment["path"] = json!(local);
+                    count += 1;
+                    changed = true;
+                }
+            }
+            if changed {
+                update.execute(params![
+                    serde_json::to_string(&message)?,
+                    thread,
+                    turn,
+                    item
+                ])?;
+            }
+        }
+    }
+    if count > 0 {
+        ensure!(
+            !is_open()?,
+            "Close Codex to reconnect the received chat images."
+        );
+    }
+    tx.commit()?;
     Ok(count)
+}
+
+pub fn repair_received_images(home: &Path, base: &Path, snapshot: &str) -> Result<usize> {
+    ensure!(
+        !codex::is_open()?,
+        "Fully quit Codex before repairing attachments."
+    );
+    ensure!(!snapshot.contains(['/', '\\']), "Invalid snapshot name");
+    let download = scoped(&base.join("Incoming"), snapshot)?;
+    let root = scoped(&download.join("Snapshots"), snapshot)?;
+    let pointer: Pointer = read(&download.join("CURRENT.json"))?;
+    let manifest = root.join("TRANSFER.json");
+    ensure!(
+        pointer.snapshot == snapshot && pointer.manifest_sha256 == hash(&manifest)?,
+        "The received snapshot index did not verify"
+    );
+    let index: Index = read(&manifest)?;
+    let assets = index
+        .files
+        .iter()
+        .find(|file| file.path == "ASSETS.json")
+        .context("This snapshot has no attachment index")?;
+    ensure!(
+        hash(&root.join("ASSETS.json"))? == assets.sha256,
+        "The attachment index did not verify"
+    );
+    let receipt = scoped(&base.join("Received"), snapshot)?.join("DONE.json");
+    ensure!(
+        receipt.is_file(),
+        "Complete this transfer before repairing its images."
+    );
+    let (_, paths) = add_assets(&root, &base.join("Received"), &|_, _| {
+        anyhow::bail!("A received attachment is missing. Try syncing again.")
+    })?;
+    reconnect_local_images(home, &paths, &codex::is_open)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1497,7 +1610,8 @@ fn cached_receipt(
         return Ok(None);
     };
     let destination = options.projects_folder.map(windows_path);
-    if receipt["match_sender"].as_bool() != Some(options.match_sender)
+    if (file == "DONE.json" && receipt["attachment_links_version"].as_u64() != Some(1))
+        || receipt["match_sender"].as_bool() != Some(options.match_sender)
         || receipt["projects_folder"].as_str() != destination.as_deref()
         || receipt["installed_revision"].as_str() != Some(revision(home)?.as_str())
     {
@@ -1577,6 +1691,7 @@ fn finish_files(
     options: RestoreOptions<'_>,
     fetch: ProjectFetch<'_>,
     progress: &(impl Fn(&str) -> Result<()> + Sync),
+    is_open: &impl Fn() -> Result<bool>,
 ) -> Result<String> {
     progress("Chats and sidebar verified · copying project files")?;
     let (added, conflicts) = add_project_files(
@@ -1589,7 +1704,8 @@ fn finish_files(
         progress,
     )?;
     progress("Chats and sidebar verified · copying attachments")?;
-    let assets = add_assets(root, &backup_base.join("Received"), fetch)?;
+    let (assets, paths) = add_assets(root, &backup_base.join("Received"), fetch)?;
+    let reconnected = reconnect_local_images(home, &paths, is_open)?;
     let mut summary = receipt["summary"]
         .as_str()
         .unwrap_or("Chats and sidebar verified")
@@ -1604,6 +1720,9 @@ fn finish_files(
     }
     receipt["summary"] = json!(summary);
     receipt["attachments"] = json!(assets);
+    receipt["reconnected_images"] = json!(reconnected);
+    receipt["attachment_links_version"] = json!(1);
+    receipt["installed_revision"] = json!(revision(home)?);
     receipt["project_files_added"] = json!(added);
     receipt["project_conflicts"] = json!(conflicts);
     write(
@@ -1678,6 +1797,7 @@ fn apply_checked(
             options,
             fetch,
             progress,
+            &is_open,
         );
     }
     ensure!(
@@ -1830,6 +1950,7 @@ fn apply_checked(
             options,
             fetch,
             progress,
+            &is_open,
         );
     }
     let mut all_ids = scope(&remote_raw, &remote_ids);
@@ -2110,12 +2231,61 @@ fn apply_checked(
         options,
         fetch,
         progress,
+        &is_open,
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnects_only_missing_received_images_and_preserves_message_text() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let missing = windows_path(&home.path().join("missing.png"));
+        let local = home.path().join("local.png");
+        let received = home.path().join("received.png");
+        fs::write(&local, b"local image")?;
+        fs::write(&received, b"received image")?;
+        let local = windows_path(&local);
+        let received = windows_path(&received);
+        let original = json!({
+            "type": "userMessage",
+            "content": [
+                {"type": "text", "text": "Existing message"},
+                {"type": "localImage", "path": missing},
+                {"type": "localImage", "path": local},
+            ]
+        });
+        let db = codex::connect(&home.path().join(codex::DATABASES[1]))?;
+        db.execute_batch(
+            "CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT,
+             item_type TEXT, item_json TEXT, PRIMARY KEY(thread_id, turn_id, item_id));",
+        )?;
+        db.execute(
+            "INSERT INTO thread_items VALUES ('thread','turn','item','userMessage',?)",
+            [serde_json::to_string(&original)?],
+        )?;
+        let paths = HashMap::from([
+            (codex::logical_path(&missing), received.clone()),
+            (codex::logical_path(&local), received.clone()),
+        ]);
+        assert!(reconnect_local_images(home.path(), &paths, &|| Ok(true)).is_err());
+        assert_eq!(
+            reconnect_local_images(home.path(), &paths, &|| Ok(false))?,
+            1
+        );
+        assert_eq!(
+            reconnect_local_images(home.path(), &paths, &|| Ok(false))?,
+            0
+        );
+        let stored: String =
+            db.query_row("SELECT item_json FROM thread_items", [], |r| r.get(0))?;
+        let mut expected = original;
+        expected["content"][1]["path"] = json!(received);
+        assert_eq!(serde_json::from_str::<Value>(&stored)?, expected);
+        Ok(())
+    }
 
     #[test]
     fn auto_destination_uses_registered_folders_and_detects_new_project_parent() -> Result<()> {
