@@ -1,6 +1,6 @@
 [package]
 name = "between"
-version = "1.1.2"
+version = "1.1.4"
 license = "MIT"
 repository = "https://github.com/iaMO3/BTWN"
 description = "PC-to-PC sync for local Codex projects on Windows"

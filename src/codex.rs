@@ -324,7 +324,7 @@ pub fn read_profiles(
     app: &App,
     profile: &Path,
     selected: Option<&HashSet<String>>,
-    progress: impl Fn(&str),
+    progress: impl Fn(&str) -> Result<()>,
 ) -> Result<BTreeMap<String, Vec<String>>> {
     let rows = threads(&ro(&profile.join(DATABASES[0]))?)?;
     let rows = rows
@@ -341,7 +341,7 @@ pub fn read_profiles(
                 .with_context(|| format!("Check chat '{title}'"))?,
         );
         if i % 10 == 0 {
-            progress(&format!("Checking chat history · {}/{}", i + 1, rows.len()));
+            progress(&format!("Checking chat history · {}/{}", i + 1, rows.len()))?;
         }
     }
     Ok(result)

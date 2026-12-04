@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
      xmlns:fire="http://schemas.microsoft.com/wix/FirewallExtension">
-  <Product Id="{AED8FD91-226D-4B05-B7D0-F227650C47D3}" Name="BTWN"
+  <Product Id="*" Name="BTWN"
            Language="1033" Version="$(var.ProductVersion)" Manufacturer="BTWN"
            UpgradeCode="{6EAF2F0F-01F5-4903-A1D5-7D83B9C6BD1A}">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />

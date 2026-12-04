@@ -55,7 +55,11 @@ impl Paths {
             std::env::var_os("LOCALAPPDATA").context("Windows local storage is unavailable")?,
         );
         let home = local.join("BTWN");
-        let identity = home.join("Identity");
+        let mut identity = home.join("Identity");
+        let legacy = local.join("BetweenNetwork/LAN");
+        if !identity.exists() && Pair::from_file(&legacy.join("pair.json")).is_ok() {
+            identity = legacy;
+        }
         let source = if identity.join("private.pem").is_file() {
             PC
         } else {
@@ -159,7 +163,7 @@ struct Cycle {
 
 fn local_offer(paths: &Paths, offer: &Offer, folder: &Path, pause: &Pause) -> Result<()> {
     for row in &offer.files {
-        pause.wait();
+        pause.wait()?;
         let from = storage::scoped(folder, &row.path)?;
         let dest = lan::object(&paths.store, &row.sha256)?;
         storage::copy_link(&from, &dest)?;
@@ -240,7 +244,7 @@ fn receive_offer(
                 .with_counts(done, total),
             );
         })?;
-        pause.wait();
+        pause.wait()?;
         let result = backup::apply(
             &receive,
             home,
@@ -248,6 +252,7 @@ fn receive_offer(
             &offer.source,
             options,
             &|destination, object| {
+                pause.wait()?;
                 if let Some(row) = object {
                     return client.receive_project(row, &cache, destination);
                 }
@@ -282,7 +287,7 @@ fn receive_offer(
                     }
                 }
                 update(state);
-                pause.wait();
+                pause.wait()
             },
         )?;
         Ok((
@@ -290,6 +295,7 @@ fn receive_offer(
             backup::outcome(&receive, home, &paths.home, &offer.snapshot)?,
         ))
     })();
+    pause.wait()?;
     let state = match &report {
         Ok((detail, outcome)) => {
             let mut status = Status::new(&offer.snapshot, Phase::Done, detail);
@@ -321,7 +327,7 @@ fn sync(
         client.supports_progress()?,
         "Open the current BTWN release on the hosting PC so both PCs can show progress."
     );
-    pause.wait();
+    pause.wait()?;
     ensure!(client.control()?.job == job.job, "A new sync was selected.");
     ensure!(
         !codex::is_open()?,
@@ -354,10 +360,7 @@ fn sync(
             "The other computer is still preparing its backup."
         );
         let options = backup::RestoreOptions {
-            match_sender: matches!(
-                job.mode,
-                Some(Mode::DesktopToLaptop | Mode::LaptopToDesktop)
-            ),
+            match_sender: false,
             projects_folder,
         };
         let summary = receive_offer(
@@ -380,7 +383,7 @@ fn sync(
     }
     let prepare = |detail: &str| {
         send(preparing(detail).for_job(job.job));
-        pause.wait();
+        pause.wait()
     };
     let project_files = if job.projects {
         backup::scan_projects(&codex_home, &paths.store, &prepare)?
@@ -428,10 +431,10 @@ fn sync(
                 let _ = paths.report(&client, paths.source, false, &state);
             }
             send(state);
-            pause.wait();
+            pause.wait()
         };
         if paths.source == LAPTOP {
-            prepare("Sending new or changed project files");
+            prepare("Sending new or changed project files")?;
             for row in &project_files {
                 let source = backup::project_source(&paths.store, &row.sha256, Some(row.bytes))?
                     .context("A project file changed before it could be sent. Start sync again.")?;
@@ -447,12 +450,12 @@ fn sync(
             &prepare,
         )?;
         if paths.source == PC {
-            prepare("Sharing the latest chats with the paired PC");
+            prepare("Sharing the latest chats with the paired PC")?;
             local_offer(paths, &offer, staging.path(), &pause)?;
         } else {
             client.upload(&offer, staging.path(), &prepare)?;
         }
-        pause.wait();
+        pause.wait()?;
         ensure!(client.control()?.job == job.job, "A new sync was selected.");
         announce(paths, &client, &offer, job.job)?;
         cycle.published = Some(our_revision);
@@ -461,7 +464,7 @@ fn sync(
         return Ok("Changes ready. Waiting for the receiving computer.".into());
     }
     if let Some(offer) = previous {
-        pause.wait();
+        pause.wait()?;
         ensure!(client.control()?.job == job.job, "A new sync was selected.");
         announce(paths, &client, &offer, job.job)?;
     }
@@ -523,11 +526,13 @@ struct Between {
     settings_open: bool,
     name_draft: String,
     style_draft: lan::DeviceStyle,
+    detected_projects_folder: Option<PathBuf>,
     settings_tab: ui::SettingsTab,
     applied_theme: Option<ui::Theme>,
     #[cfg(windows)]
     window_appearance: window_appearance::WindowAppearance,
     worker: Option<Receiver<Message>>,
+    worker_job: Option<u64>,
     status: String,
     progress: Option<Status>,
     error: bool,
@@ -564,7 +569,15 @@ impl Between {
         let settings: Settings = paths
             .as_ref()
             .ok()
-            .and_then(|p| storage::read(&p.home.join("settings.json")).ok())
+            .and_then(|p| {
+                storage::read(&p.home.join("settings.json"))
+                    .ok()
+                    .or_else(|| {
+                        p.home.parent().and_then(|local| {
+                            storage::read(&local.join("BetweenRust/settings.json")).ok()
+                        })
+                    })
+            })
             .unwrap_or_default();
         if let Ok(paths) = &mut paths {
             paths.discovery_timeout_ms = settings
@@ -578,11 +591,13 @@ impl Between {
             settings_open: false,
             name_draft: String::new(),
             style_draft: lan::DeviceStyle::default(),
+            detected_projects_folder: None,
             settings_tab: ui::SettingsTab::Device,
             applied_theme: None,
             #[cfg(windows)]
             window_appearance: Default::default(),
             worker: None,
+            worker_job: None,
             status: String::new(),
             progress: None,
             error: false,
@@ -706,6 +721,12 @@ impl Between {
         }
     }
 
+    fn detect_project_folder(&mut self) {
+        self.detected_projects_folder = codex::home()
+            .ok()
+            .and_then(|home| backup::project_destination(&home).ok());
+    }
+
     fn set_control(&mut self, context: &egui::Context, command: Command) {
         let Ok(paths) = self.paths.as_ref().cloned() else {
             return;
@@ -725,11 +746,17 @@ impl Between {
 
     fn update_control(&mut self, control: Control) {
         if control.job != self.delivery.control.job {
+            self.pause.stop();
+            self.pause = Arc::new(Pause::default());
             self.next = Instant::now();
             self.attempted = None;
             self.sending_job = None;
             self.error = false;
-            self.status = "Waiting for the sending computer.".into();
+            self.status = if control.mode.is_some() {
+                "Waiting for the sending computer.".into()
+            } else {
+                "Sync stopped. You can start a new sync.".into()
+            };
             if !self.chosen {
                 if let Some(mode) = control.mode {
                     self.mode = mode;
@@ -754,6 +781,7 @@ impl Between {
         self.error = false;
         let context = context.clone();
         let job = self.delivery.control.clone();
+        self.worker_job = Some(job.job);
         let pause = self.pause.clone();
         let project_folder = self.settings.projects_folder.clone();
         std::thread::spawn(move || {
@@ -855,11 +883,14 @@ impl eframe::App for Between {
                         self.progress = Some(status);
                     }
                     Message::Done(result) => {
-                        self.error = result.is_err();
-                        self.status = result.unwrap_or_else(|error| format!("{error:#}"));
+                        if self.worker_job == Some(self.delivery.control.job) {
+                            self.error = result.is_err();
+                            self.status = result.unwrap_or_else(|error| format!("{error:#}"));
+                            self.next = Instant::now() + INTERVAL;
+                        }
                         self.worker = None;
+                        self.worker_job = None;
                         self.progress = None;
-                        self.next = Instant::now() + INTERVAL;
                         self.next_poll = Instant::now();
                         break;
                     }
@@ -1004,7 +1035,7 @@ impl eframe::App for Between {
                 .unwrap_or(default_pc_name(!laptop))
         }
         .to_owned();
-        let shown = if busy {
+        let shown = if busy && self.worker_job == Some(control.job) {
             self.progress.clone()
         } else if self.link_error.is_none() && !self.error {
             shared.map(|(state, _, _)| state.clone())

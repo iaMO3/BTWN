@@ -537,7 +537,11 @@ fn settings_window(app: &mut Between, context: &egui::Context, p: &Palette, view
                 });
             });
             ui.add_space(2.0);
+            let previous_tab = app.settings_tab;
             settings_tabs(ui, p, &mut app.settings_tab);
+            if previous_tab != app.settings_tab && app.settings_tab == SettingsTab::Transfers {
+                app.detect_project_folder();
+            }
             ui.add_space(3.0);
             egui::ScrollArea::vertical()
                 .id_salt(("settings-content", app.settings_tab as u8))
@@ -694,13 +698,19 @@ fn transfer_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &V
         app.status = format!("{error:#}");
     }
     ui.label(RichText::new("Receive project files").strong());
-    let destination = app.settings.projects_folder.clone().or_else(|| {
-        crate::codex::home()
-            .ok()
-            .and_then(|home| crate::backup::project_destination(&home).ok())
-    });
-    if let Some(path) = destination {
-        let label = crate::storage::windows_path(&path);
+    let automatic = app.settings.projects_folder.is_none();
+    let destination = app
+        .settings
+        .projects_folder
+        .clone()
+        .or_else(|| app.detected_projects_folder.clone());
+    if let Some(path) = &destination {
+        let path = crate::storage::windows_path(path);
+        let label = if automatic {
+            format!("Auto · {path}")
+        } else {
+            path
+        };
         egui::Frame::new()
             .fill(p.panel)
             .corner_radius(10)
@@ -712,9 +722,13 @@ fn transfer_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &V
             });
     }
     ui.label(
-        RichText::new("BTWN saves newly received projects here.")
-            .size(12.5)
-            .color(p.muted),
+        RichText::new(if automatic {
+            "BTWN uses registered Codex folders across drives. New projects go in the folder above."
+        } else {
+            "Existing projects use their registered folders. New projects go in the folder above."
+        })
+        .size(12.5)
+        .color(p.muted),
     );
     ui.add_enabled_ui(
         !view.busy
@@ -726,7 +740,7 @@ fn transfer_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &V
                 if ui.button("Choose folder").clicked() {
                     let mut dialog =
                         rfd::FileDialog::new().set_title("Choose where to save new projects");
-                    if let Some(path) = &app.settings.projects_folder {
+                    if let Some(path) = &destination {
                         dialog = dialog.set_directory(path);
                     }
                     if let Some(path) = dialog.pick_folder() {
@@ -737,11 +751,12 @@ fn transfer_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &V
                 if ui
                     .add_enabled(
                         app.settings.projects_folder.is_some(),
-                        egui::Button::new("Use default"),
+                        egui::Button::new("Use automatic"),
                     )
                     .clicked()
                 {
                     app.settings.projects_folder = None;
+                    app.detect_project_folder();
                     app.save();
                 }
             });
@@ -1349,8 +1364,12 @@ fn status(app: &Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
             ui.add(egui::Label::new(RichText::new(title).size(16.0).strong()).wrap());
         });
         ui.add_space(3.0);
-        let instruction = if paused {
-            "Sync is paused on both computers."
+        let instruction = if paused && app.error {
+            &app.status
+        } else if paused && !app.delivery.peer_found {
+            "The paired PC is offline. Resume will continue when it reconnects, or you can stop this sync."
+        } else if paused {
+            "Sync is paused. Resume to continue, or stop to start over."
         } else if completion.as_ref().is_some_and(|(_, color)| *color == BLUE) {
             "Waiting for the other direction to finish."
         } else if completion.is_some() && !failed {
@@ -1441,6 +1460,8 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
     let paused = app.pause.active();
     let transferring = transfer_active(view);
     let available = app.command.is_none() && app.link_error.is_none() && app.delivery.peer_found;
+    // The host owns the job and can change it even when the other PC goes offline.
+    let can_control = app.command.is_none() && (!view.laptop || available);
     let start_ready = !paused && !view.busy && !transferring;
     let can_pause = app.delivery.control.mode.is_some()
         && (paused
@@ -1451,7 +1472,7 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
                 .shown
                 .is_some_and(|s| matches!(s.phase, Phase::Ready | Phase::Waiting)));
     if can_pause && !start_ready {
-        ui.add_enabled_ui(available, |ui| {
+        ui.add_enabled_ui(can_control, |ui| {
             let (label, icon) = if paused {
                 ("Resume sync", Symbol::Right)
             } else {
@@ -1483,6 +1504,16 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
                 }
             });
         }
+    }
+    if app.delivery.control.mode.is_some() && (can_pause || !app.delivery.peer_found) {
+        ui.vertical_centered(|ui| {
+            if ui
+                .add_enabled(can_control, egui::Button::new("Stop sync"))
+                .clicked()
+            {
+                app.set_control(ui.ctx(), Command::Stop);
+            }
+        });
     }
 }
 

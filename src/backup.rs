@@ -524,7 +524,11 @@ fn excluded(name: &str) -> bool {
         .any(|ext| n.ends_with(ext))
 }
 
-pub fn scan_projects(home: &Path, cache: &Path, progress: &impl Fn(&str)) -> Result<Vec<Entry>> {
+pub fn scan_projects(
+    home: &Path,
+    cache: &Path,
+    progress: &impl Fn(&str) -> Result<()>,
+) -> Result<Vec<Entry>> {
     let roots = project_roots(&home.join(codex::DATABASES[0]))?;
     let cache_index = cache.join("project-stamps.json");
     let old: HashMap<PathBuf, ProjectStamp> = if cache_index.is_file() {
@@ -557,7 +561,7 @@ pub fn scan_projects(home: &Path, cache: &Path, progress: &impl Fn(&str)) -> Res
             );
             continue;
         }
-        progress(&format!("Preparing project · {name}"));
+        progress(&format!("Preparing project · {name}"))?;
         for node in WalkDir::new(&root)
             .sort_by_file_name()
             .follow_links(false)
@@ -737,7 +741,7 @@ pub fn publish(
     objects: Option<&Path>,
     source: &str,
     project_files: Vec<Entry>,
-    progress: &impl Fn(&str),
+    progress: &impl Fn(&str) -> Result<()>,
 ) -> Result<Offer> {
     let app = codex::App::locate()?;
     let now = time::OffsetDateTime::now_utc().format(&time::macros::format_description!(
@@ -758,7 +762,7 @@ pub fn publish(
         next_catalog: PublishCatalog::default(),
         entries: BTreeMap::new(),
     };
-    progress("Checking local chats for changes");
+    progress("Checking local chats for changes")?;
     let guard = LiveGuard::capture(home)?;
     let raw = raw_files(home)?;
     copy_databases(home, &data)?;
@@ -778,7 +782,7 @@ pub fn publish(
     let tokens = codex::read_profiles(&app, &data, None, progress)?;
     write(&root.join(sidebar::MANIFEST), &layout)?;
     write(&root.join("HISTORY.json"), &tokens)?;
-    progress("Checking chat attachments");
+    progress("Checking chat attachments")?;
     let assets = collect_assets(&raw, &mut staged)?;
     write(&root.join("ASSETS.json"), &assets)?;
     let count = project_files.len();
@@ -1041,7 +1045,7 @@ fn merge(
     remote_ids: &HashSet<String>,
     all_ids: &HashSet<String>,
     workspaces: &Path,
-    projects: &Path,
+    projects: &ProjectFolders,
 ) -> Result<()> {
     let mut connection = codex::connect(&candidate.join(codex::DATABASES[0]))?;
     connection.execute(
@@ -1111,7 +1115,7 @@ fn merge(
         if existing.contains(&id) {
             continue;
         }
-        let folder = scoped(projects, &project_name(Path::new(&path))?)?;
+        let folder = projects.folder(&project_name(Path::new(&path))?)?;
         fs::create_dir_all(&folder)?;
         let path = windows_path(&folder);
         tx.execute(
@@ -1171,7 +1175,7 @@ fn merge(
     Ok(())
 }
 
-pub fn project_destination(home: &Path) -> Result<PathBuf> {
+fn default_project_destination(home: &Path) -> Result<PathBuf> {
     Ok(home
         .parent()
         .context("No user folder")?
@@ -1187,45 +1191,76 @@ struct ProjectFolders {
 
 impl ProjectFolders {
     fn for_profile(home: &Path, destination: Option<&Path>) -> Result<Self> {
-        let fallback = match destination {
-            Some(path) => path.to_path_buf(),
-            None => project_destination(home)?,
-        };
-        ensure!(
-            fallback.is_absolute() && fallback.parent().is_some(),
-            "Choose a project folder inside a drive"
-        );
-        if fallback.exists() {
-            let resolved = fallback.canonicalize()?;
-            let profile = home.canonicalize()?;
-            ensure!(
-                resolved.is_dir()
-                    && !resolved.starts_with(&profile)
-                    && !profile.starts_with(&resolved),
-                "Choose a folder apart from the Codex profile"
-            );
-        }
+        let profile = home.canonicalize()?;
         let mut registered = HashMap::new();
+        let mut folders = HashSet::new();
         for (_, _, path) in project_roots(&home.join(codex::DATABASES[0]))? {
             let folder = PathBuf::from(path);
             if !folder.is_dir() {
                 continue;
             }
-            let name = project_name(&folder)?.to_ascii_lowercase();
             let resolved = folder.canonicalize()?;
             if resolved.parent().is_none()
-                || home.starts_with(&resolved)
-                || resolved.starts_with(home)
+                || profile.starts_with(&resolved)
+                || resolved.starts_with(&profile)
             {
                 continue;
             }
+            let name = project_name(&folder)?.to_ascii_lowercase();
+            folders.insert(resolved.clone());
             registered.entry(name).or_insert(resolved);
+        }
+        let fallback = match destination {
+            Some(path) => path.to_path_buf(),
+            None => detected_collection(folders).unwrap_or(default_project_destination(home)?),
+        };
+        ensure!(
+            fallback.is_absolute() && fallback.parent().is_some(),
+            "Choose a project folder inside a drive"
+        );
+        if let Some(ancestor) = fallback.ancestors().find(|p| p.exists()) {
+            let resolved = ancestor.canonicalize()?;
+            ensure!(
+                resolved.is_dir()
+                    && !resolved.starts_with(&profile)
+                    && (ancestor != fallback || !profile.starts_with(&resolved)),
+                "Choose a folder apart from the Codex profile"
+            );
         }
         Ok(Self {
             fallback,
             registered,
         })
     }
+
+    fn folder(&self, name: &str) -> Result<PathBuf> {
+        if let Some(path) = self.registered.get(&name.to_ascii_lowercase()) {
+            return Ok(path.clone());
+        }
+        scoped(&self.fallback, name)
+    }
+}
+
+fn detected_collection(folders: HashSet<PathBuf>) -> Option<PathBuf> {
+    let mut parents = HashMap::<PathBuf, usize>::new();
+    for folder in &folders {
+        let Some(parent) = folder.parent() else {
+            continue;
+        };
+        if parent.parent().is_some() && !folders.contains(parent) {
+            *parents.entry(parent.to_owned()).or_default() += 1;
+        }
+    }
+    // Use locations backed by multiple distinct projects. Duplicate sidebar entries do not vote.
+    parents
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .max_by(|(a, ac), (b, bc)| ac.cmp(bc).then_with(|| a.cmp(b).reverse()))
+        .map(|(path, _)| path)
+}
+
+pub fn project_destination(home: &Path) -> Result<PathBuf> {
+    Ok(ProjectFolders::for_profile(home, None)?.fallback)
 }
 
 fn project_target(
@@ -1237,10 +1272,8 @@ fn project_target(
     let (project, file) = relative
         .split_once('/')
         .context("Project file has no project folder")?;
-    let (root, path) = match folders.registered.get(&project.to_ascii_lowercase()) {
-        Some(root) => (root, scoped(root, file)?),
-        None => (&folders.fallback, scoped(&folders.fallback, &relative)?),
-    };
+    let root = folders.folder(project)?;
+    let path = scoped(&root, file)?;
     if path.is_file() && path.metadata()?.len() == row.bytes && hash(&path)? == row.sha256 {
         return Ok(None);
     }
@@ -1248,7 +1281,7 @@ fn project_target(
         || path
             .ancestors()
             .skip(1)
-            .take_while(|p| p.starts_with(root))
+            .take_while(|p| p.starts_with(&root))
             .any(Path::is_file)
     {
         ensure!(is_hash(&row.sha256), "Invalid project checksum");
@@ -1274,13 +1307,13 @@ fn add_project_files(
     target: &ProjectFolders,
     received: &Path,
     fetch: ProjectFetch<'_>,
-    progress: &(impl Fn(&str) + Sync),
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
 ) -> Result<(usize, usize)> {
     let projects: Projects = read(&data.join("PROJECTS.json"))?;
     let mut conflicts = 0;
     let mut added = 0;
     for archive in projects.archives {
-        progress("Copying project files · preserving local edits");
+        progress("Copying project files · preserving local edits")?;
         let name = scoped(&root.join("ProjectArchives").join(tag), &archive.name)?;
         let mut zip = None;
         for row in archive.files {
@@ -1320,7 +1353,7 @@ fn add_project_files(
                 "Checking existing project files · {}/{}",
                 index + 1,
                 total
-            ));
+            ))?;
         }
     }
     let total = planned.len();
@@ -1361,7 +1394,7 @@ fn add_project_files(
                         }
                         let checked = done.fetch_add(1, Ordering::Relaxed) + 1;
                         if checked == 1 || checked % 25 == 0 || checked == total {
-                            progress(&format!("Copying needed project files · {checked}/{total}"));
+                            progress(&format!("Copying needed project files · {checked}/{total}"))?;
                         }
                     }
                     Ok((added, conflicts))
@@ -1424,7 +1457,7 @@ pub fn apply(
     source: &str,
     options: RestoreOptions<'_>,
     fetch: ProjectFetch<'_>,
-    progress: &(impl Fn(&str) + Sync),
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
 ) -> Result<String> {
     apply_checked(
         download,
@@ -1543,9 +1576,9 @@ fn finish_files(
     mut receipt: Value,
     options: RestoreOptions<'_>,
     fetch: ProjectFetch<'_>,
-    progress: &(impl Fn(&str) + Sync),
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
 ) -> Result<String> {
-    progress("Chats and sidebar verified · copying project files");
+    progress("Chats and sidebar verified · copying project files")?;
     let (added, conflicts) = add_project_files(
         download,
         snapshot,
@@ -1555,7 +1588,7 @@ fn finish_files(
         fetch,
         progress,
     )?;
-    progress("Chats and sidebar verified · copying attachments");
+    progress("Chats and sidebar verified · copying attachments")?;
     let assets = add_assets(root, &backup_base.join("Received"), fetch)?;
     let mut summary = receipt["summary"]
         .as_str()
@@ -1609,7 +1642,7 @@ fn apply_checked(
     source: &str,
     options: RestoreOptions<'_>,
     fetch: ProjectFetch<'_>,
-    progress: &(impl Fn(&str) + Sync),
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
     is_open: impl Fn() -> Result<bool>,
 ) -> Result<String> {
     let ptr: Pointer = read(&download.join("CURRENT.json"))?;
@@ -1693,7 +1726,7 @@ fn apply_checked(
     let work = tempfile::tempdir_in(&base)?;
     let candidate = work.path().join("candidate");
     let incoming = work.path().join("incoming");
-    progress("Comparing incoming and local chats");
+    progress("Comparing incoming and local chats")?;
     copy_databases(&data, &incoming)?;
     let catalog = root.join("HISTORY.json");
     let source_tokens: BTreeMap<String, Vec<String>> =
@@ -1839,7 +1872,7 @@ fn apply_checked(
         &remote_ids,
         &all_ids,
         &received.join("Workspaces"),
-        &project_folders.fallback,
+        &project_folders,
     )?;
     let before_sidebar = sidebar::state(home)?;
     let source_ids = source_tokens.keys().cloned().collect::<HashSet<_>>();
@@ -1966,6 +1999,7 @@ fn apply_checked(
     drop(guard);
     checkpoint(home)?;
     let closed_revision = revision(home)?;
+    progress("Applying verified chats")?;
     // Keep the recovery folder before any operation can change the live profile.
     let _ = recovery_dir.keep();
     if !verified_previous.is_empty() {
@@ -1978,7 +2012,6 @@ fn apply_checked(
         &journal,
         &json!({"original":original,"database_backup":rollback,"old_paths":old_paths,"new_paths":new_paths,"sidebar_backup":sidebar_backup,"sidebar_file":sidebar_file}),
     )?;
-    progress("Applying verified chats");
     let mut changed_raw = Vec::new();
     let mut changed_db = Vec::new();
     let mut changed_sidebar = false;
@@ -2083,6 +2116,42 @@ fn apply_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_destination_uses_registered_folders_and_detects_new_project_parent() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let profile = fixture.path().join("profile/.codex");
+        let primary = fixture.path().join("other-drive/Projects");
+        let separate = fixture.path().join("system-drive");
+        let alpha = primary.join("alpha");
+        let beta = primary.join("beta");
+        let existing = separate.join("existing");
+        for path in [&profile, &alpha, &beta, &existing] {
+            fs::create_dir_all(path)?;
+        }
+        let db = codex::connect(&profile.join(codex::DATABASES[0]))?;
+        db.execute_batch(
+            "CREATE TABLE project_roots(project_id TEXT, position INTEGER, path TEXT);",
+        )?;
+        for (id, path) in [
+            ("1", &alpha),
+            ("2", &beta),
+            ("3", &existing),
+            ("4", &existing),
+        ] {
+            db.execute(
+                "INSERT INTO project_roots VALUES (?,0,?)",
+                params![id, windows_path(path)],
+            )?;
+        }
+        let auto = ProjectFolders::for_profile(&profile, None)?;
+        assert_eq!(auto.folder("new")?, primary.canonicalize()?.join("new"));
+        assert_eq!(auto.folder("EXISTING")?, existing.canonicalize()?);
+        let manual = ProjectFolders::for_profile(&profile, Some(&separate))?;
+        assert_eq!(manual.folder("new")?, separate.join("new"));
+        assert_eq!(manual.folder("alpha")?, alpha.canonicalize()?);
+        Ok(())
+    }
 
     #[test]
     fn publishing_reuses_verified_objects_and_preserves_old_versions() -> Result<()> {
@@ -2214,7 +2283,7 @@ mod tests {
                 &folders,
                 &received,
                 &|_, _| Ok(()),
-                &|_| {}
+                &|_| Ok(())
             )?,
             (1, 1)
         );
@@ -2237,7 +2306,7 @@ mod tests {
                 &folders,
                 &received,
                 &|_, _| anyhow::bail!("Unchanged files should not download the archive"),
-                &|_| {}
+                &|_| Ok(())
             )?,
             (0, 0)
         );
@@ -2366,7 +2435,7 @@ mod tests {
             &folders,
             &received,
             &fetch,
-            &|_| {},
+            &|_| Ok(()),
         )?;
         add_project_files(
             work.path(),
@@ -2375,7 +2444,7 @@ mod tests {
             &folders,
             &received,
             &fetch,
-            &|_| {},
+            &|_| Ok(()),
         )?;
         assert_eq!(requests.into_inner().unwrap(), [rows[1].0]);
         assert_eq!(existing.metadata()?.modified()?, original);
@@ -2417,7 +2486,10 @@ mod tests {
             }}),
         )?;
         let app = codex::App::locate()?;
-        let progress = |text: &str| eprintln!("{text}");
+        let progress = |text: &str| {
+            eprintln!("{text}");
+            Ok(())
+        };
         let incoming_db = codex::connect(&incoming.join(codex::DATABASES[0]))?;
         let mut foreign = Vec::new();
         for (id, _, _) in codex::threads(&incoming_db)? {

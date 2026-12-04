@@ -36,7 +36,7 @@ The dashboard and settings previews use example device names. Select either imag
 
 | Feature | What you get on the receiving PC |
 | --- | --- |
-| **Local project files** | With **Include project files** on, BTWN scans registered local project folders, skips identical files, and copies missing files. An existing project uses its local folder. You can choose where new projects go. |
+| **Local project files** | With **Include project files** on, BTWN scans registered local project folders, skips identical files, and copies missing files. Existing projects use their registered folders across drives. BTWN detects a home for new projects from your existing folders, and you can choose a different destination in Settings. |
 | **Saved conversations** | New chats and later turns travel with local Codex history, including saved active and archived sessions. Receiver-only chats are preserved. BTWN checks related and forked histories before changing a shared conversation. |
 | **Project sidebar** | Project names, icons, colors, order, chat groups, and expanded or collapsed projects. BTWN also carries supported sidebar preferences such as width, sorting, and how recents are displayed. Receiver-only projects are retained. |
 | **Attachments and linked outputs** | BTWN collects eligible local files it can still find in saved messages, including images and documents. Recovered copies are accessible under **Received → Attachments**. An older message can still link to its original PC path. |
@@ -51,7 +51,9 @@ Project scans skip linked folders and common generated or private files, includi
 | **Receive** | The paired PC has the work you want on this one. |
 | **Automatic** | You work on both PCs. BTWN checks both directions about every two minutes while it is open and the PCs can reach each other. Divergent chat histories are kept for review. |
 
-**Watch or pause from either PC.** The dashboard shows the paired device names, connection state, and transfer direction. Both PCs use the receiver's reported progress. When a stage has a known total, both show its percentage. **Pause sync** pauses the pair. **Resume sync** continues the selected mode.
+**Watch or pause from either PC.** The dashboard shows the paired device names, connection state, and transfer direction. Both PCs use the receiver's progress. **Resume sync** continues a paused job. **Stop sync** ends a job so you can restart. The hosting PC can resume or stop while the other PC is offline.
+
+Install 1.1.4 or later on both PCs for one-way sync. BTWN adds missing chats and updates a shared chat when the incoming history contains the messages you already have. When both copies have different messages, BTWN preserves the local chat and saves the incoming version for review.
 
 <p align="center">
   <picture>
