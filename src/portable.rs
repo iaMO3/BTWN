@@ -31,6 +31,7 @@ pub struct Pending {
 pub struct DriveInfo {
     pub root: PathBuf,
     pub label: String,
+    pub space: Option<(u64, u64)>,
 }
 
 impl DriveInfo {
@@ -198,6 +199,33 @@ fn volume_label(_: &Path) -> Option<String> {
     None
 }
 
+#[cfg(windows)]
+fn volume_space(root: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide = root
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut available = 0;
+    let mut total = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0 && total > 0).then_some((available, total))
+}
+
+#[cfg(not(windows))]
+fn volume_space(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
 #[cfg(not(windows))]
 fn drives() -> Vec<PathBuf> {
     Vec::new()
@@ -259,7 +287,11 @@ pub fn scan(base: &Path) -> Result<Scan> {
         if (pending.is_some() || external_drive(&drive))
             && let Some(label) = volume_label(&drive)
         {
-            result.drives.push(DriveInfo { label, root: drive });
+            result.drives.push(DriveInfo {
+                label,
+                space: volume_space(&drive),
+                root: drive,
+            });
         }
         if result.pending.is_none() {
             result.pending = pending;

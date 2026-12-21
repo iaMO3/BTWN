@@ -1917,14 +1917,165 @@ fn dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>,
         });
 }
 
+fn drive_tile(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    drive: &crate::portable::DriveInfo,
+    selected: bool,
+    width: f32,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 74.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            ui.is_enabled(),
+            selected,
+            drive.display_name(),
+        )
+    });
+    let paint = ui.painter();
+    paint.rect_filled(
+        rect,
+        12,
+        if selected {
+            p.card.lerp_to_gamma(BLUE, 0.10)
+        } else if response.hovered() {
+            p.tint
+        } else {
+            p.card
+        },
+    );
+    paint.rect_stroke(
+        rect,
+        12,
+        Stroke::new(
+            if selected { 1.5_f32 } else { 1.0_f32 },
+            if selected { BLUE } else { p.line },
+        ),
+        StrokeKind::Inside,
+    );
+    let icon_center = pos2(rect.left() + 28.0, rect.center().y);
+    paint.rect_filled(
+        Rect::from_center_size(icon_center, vec2(36.0, 36.0)),
+        9,
+        p.tint,
+    );
+    drive_device(paint, icon_center, 0.43, true);
+    let left = rect.left() + 53.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        drive.label.clone(),
+        egui::FontId::proportional(15.0),
+        p.text,
+    );
+    job.wrap.max_width = (rect.right() - left - 31.0).max(12.0);
+    job.wrap.max_rows = 1;
+    let label = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    paint.galley(pos2(left, rect.top() + 11.0), label, p.text);
+    let root = drive.root.display().to_string();
+    let letter = root.trim_end_matches(['\\', '/']);
+    let detail = drive.space.map_or_else(
+        || letter.to_owned(),
+        |(free, _)| format!("{letter} · {:.1} GB free", free as f64 / 1_000_000_000.0),
+    );
+    let mut detail_job =
+        egui::text::LayoutJob::simple_singleline(detail, egui::FontId::proportional(12.0), p.muted);
+    detail_job.wrap.max_width = (rect.right() - left - 31.0).max(12.0);
+    detail_job.wrap.max_rows = 1;
+    paint.galley(
+        pos2(left, rect.top() + 31.0),
+        ui.fonts_mut(|fonts| fonts.layout_job(detail_job)),
+        p.muted,
+    );
+    if let Some((free, total)) = drive.space {
+        let track = Rect::from_min_max(
+            pos2(left, rect.bottom() - 13.0),
+            pos2(rect.right() - 31.0, rect.bottom() - 8.0),
+        );
+        paint.rect_filled(track, 3, p.tint);
+        let fraction = (1.0 - free as f64 / total as f64).clamp(0.0, 1.0) as f32;
+        if fraction > 0.0 {
+            paint.rect_filled(
+                Rect::from_min_size(track.min, vec2(track.width() * fraction, track.height())),
+                3,
+                if selected {
+                    BLUE
+                } else {
+                    p.muted.gamma_multiply(0.60)
+                },
+            );
+        }
+    }
+    let check = pos2(rect.right() - 16.0, rect.center().y);
+    if selected {
+        paint.circle_filled(check, 8.5, BLUE);
+        symbol(paint, check, 12.0, Color32::WHITE, Symbol::Tick);
+    } else {
+        paint.circle_stroke(check, 8.5, Stroke::new(1.0_f32, p.line));
+    }
+    response.on_hover_text(drive.display_name()).clicked()
+}
+
+fn portable_destinations(app: &mut Between, ui: &mut egui::Ui, p: &Palette) {
+    let enabled = app.portable_worker.is_none() && app.worker.is_none() && app.command.is_none();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Destination").size(17.0).strong());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(enabled, secondary_button("Browse & export"))
+                .clicked()
+            {
+                app.portable_selected_drive = None;
+                app.start_portable(ui.ctx(), true);
+            }
+        });
+    });
+    if app.portable_drives.is_empty() {
+        ui.label(
+            RichText::new("Connect an external drive to choose a destination.").color(p.muted),
+        );
+        return;
+    }
+    let columns = if ui.available_width() >= 400.0 && app.portable_drives.len() > 1 {
+        2
+    } else {
+        1
+    };
+    let width = (ui.available_width() - (columns - 1) as f32 * 8.0) / columns as f32;
+    let mut chosen = None;
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 7.0);
+        for group in app.portable_drives.chunks(columns) {
+            ui.horizontal(|ui| {
+                for drive in group {
+                    if drive_tile(
+                        ui,
+                        p,
+                        drive,
+                        app.portable_selected_drive.as_ref() == Some(&drive.root),
+                        width,
+                    ) {
+                        chosen = Some(drive.root.clone());
+                    }
+                }
+            });
+        }
+    });
+    if let Some(chosen) = chosen
+        && app.portable_selected_drive.as_ref() != Some(&chosen)
+    {
+        app.portable_selected_drive = Some(chosen);
+        app.portable_error = false;
+        app.portable_status = "Connect a drive or export your chats to take them with you.".into();
+    }
+}
+
 fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
     let busy = app.portable_worker.is_some();
     let selected = app
         .portable_active_drive
         .as_ref()
         .or_else(|| app.portable_pending.as_ref().map(|pending| &pending.drive))
-        .or(app.portable_selected_drive.as_ref())
-        .or_else(|| (app.portable_drives.len() == 1).then(|| &app.portable_drives[0].root));
+        .or(app.portable_selected_drive.as_ref());
     let detected = !app.portable_drives.is_empty();
     let needs_selection = selected.is_none() && detected;
     let drive_name = selected.map_or_else(
@@ -1999,135 +2150,98 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
             bidirectional: false,
         },
     );
-    ui.add_space(6.0);
-    if app.portable_pending.is_none() && !busy && detected {
-        ui.horizontal(|ui| {
-            icon(ui, 17.0, p.muted, Symbol::Drive);
-            ui.label(RichText::new("Destination").strong());
-            let label = app
-                .portable_selected_drive
-                .as_ref()
-                .and_then(|root| app.portable_drives.iter().find(|drive| &drive.root == root))
-                .map_or_else(
-                    || "Select a drive".into(),
-                    crate::portable::DriveInfo::display_name,
-                );
-            ui.spacing_mut().interact_size.y = 32.0;
-            egui::ComboBox::from_id_salt("portable-drive-picker")
-                .selected_text(label)
-                .width((ui.available_width() - 3.0).max(1.0))
-                .show_ui(ui, |ui| {
-                    for drive in &app.portable_drives {
-                        ui.selectable_value(
-                            &mut app.portable_selected_drive,
-                            Some(drive.root.clone()),
-                            drive.display_name(),
-                        );
-                    }
-                    ui.separator();
-                    ui.selectable_value(
-                        &mut app.portable_selected_drive,
-                        None,
-                        "Choose in File Explorer",
-                    );
-                });
-        });
-        ui.add_space(6.0);
-    }
-    if let Some(pending) = &app.portable_pending {
-        ui.label(
-            RichText::new(format!(
-                "Chats from {} are ready to import when Codex is closed.",
-                pending.name()
-            ))
-            .size(13.0)
-            .color(p.muted),
-        );
-    } else {
-        ui.label(
-            RichText::new("Take your chats, available attachments and project sidebar with you.")
-                .size(13.0)
-                .color(p.muted),
-        );
+    ui.add_space(12.0);
+    if app.portable_pending.is_none() && !busy {
+        portable_destinations(app, ui, p);
     }
     ui.add_space(10.0);
-    card(p).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        let review = app
+    let completed = app.portable_status.starts_with("Chats saved to")
+        || app
+            .portable_status
+            .starts_with("Chats imported and verified")
+        || app
             .portable_status
             .starts_with("Import finished with items to review");
-        let color = if app.portable_error || review {
-            p.warning
-        } else if busy {
-            BLUE
-        } else if !connected && !detected {
-            p.muted
-        } else {
-            GREEN
-        };
-        ui.horizontal(|ui| {
-            status_mark(
-                ui,
-                color,
-                if app.portable_error || review {
-                    Symbol::Alert
-                } else if busy {
-                    Symbol::Sync
-                } else if app
-                    .portable_status
-                    .starts_with("Chats imported and verified")
-                    || app.portable_status.starts_with("Chats saved to")
-                {
-                    Symbol::Tick
-                } else {
-                    Symbol::Drive
-                },
-            );
-            ui.label(
-                RichText::new(if app.portable_error {
-                    "Transfer needs attention"
-                } else if busy {
-                    "Drive transfer in progress"
-                } else if review {
-                    "Import finished with items to review"
-                } else if app
-                    .portable_status
-                    .starts_with("Chats imported and verified")
-                {
-                    "Import complete"
-                } else if app.portable_status.starts_with("Chats saved to") {
-                    "Export complete"
-                } else if app.portable_pending.is_some() {
-                    "Ready to import"
-                } else if needs_selection {
-                    "Choose destination"
-                } else if connected {
-                    "Ready to export"
-                } else {
-                    "Waiting for drive"
-                })
-                .strong(),
-            );
-        });
-        let status = if app.portable_status
-            == "Connect a drive or export your chats to take them with you."
-            && (connected || detected)
-        {
-            if app.portable_selected_drive.is_some() {
-                "Ready to save your chats to the selected drive."
+    if busy || app.portable_error || app.portable_pending.is_some() || completed {
+        card(p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let review = app
+                .portable_status
+                .starts_with("Import finished with items to review");
+            let color = if app.portable_error || review {
+                p.warning
+            } else if busy {
+                BLUE
+            } else if !connected && !detected {
+                p.muted
             } else {
-                "Select a drive above or choose the destination in File Explorer."
+                GREEN
+            };
+            ui.horizontal(|ui| {
+                status_mark(
+                    ui,
+                    color,
+                    if app.portable_error || review {
+                        Symbol::Alert
+                    } else if busy {
+                        Symbol::Sync
+                    } else if app
+                        .portable_status
+                        .starts_with("Chats imported and verified")
+                        || app.portable_status.starts_with("Chats saved to")
+                    {
+                        Symbol::Tick
+                    } else {
+                        Symbol::Drive
+                    },
+                );
+                ui.label(
+                    RichText::new(if app.portable_error {
+                        "Transfer needs attention"
+                    } else if busy {
+                        "Drive transfer in progress"
+                    } else if review {
+                        "Import finished with items to review"
+                    } else if app
+                        .portable_status
+                        .starts_with("Chats imported and verified")
+                    {
+                        "Import complete"
+                    } else if app.portable_status.starts_with("Chats saved to") {
+                        "Export complete"
+                    } else if app.portable_pending.is_some() {
+                        "Ready to import"
+                    } else if needs_selection {
+                        "Choose destination"
+                    } else if connected {
+                        "Ready to export"
+                    } else {
+                        "Waiting for drive"
+                    })
+                    .strong(),
+                );
+            });
+            if let Some(pending) = &app.portable_pending
+                && !busy
+                && !app.portable_error
+            {
+                ui.label(
+                    RichText::new(format!(
+                        "Chats from {}. Import begins when Codex is closed.",
+                        pending.name()
+                    ))
+                    .color(p.muted),
+                );
+            } else {
+                ui.label(RichText::new(&app.portable_status).color(p.muted));
             }
-        } else {
-            app.portable_status.as_str()
-        };
-        ui.label(RichText::new(status).color(p.muted));
-        if let Some(state) = &app.portable_progress {
-            ui.add_space(6.0);
-            progress(ui, p, state, false);
-        }
-    });
-    ui.add_space(10.0);
+            if let Some(state) = &app.portable_progress {
+                ui.add_space(6.0);
+                progress(ui, p, state, false);
+            }
+        });
+        ui.add_space(10.0);
+    }
     ui.add_enabled_ui(
         !busy && !view.busy && app.command.is_none() && app.paths.is_ok(),
         |ui| {
@@ -2135,20 +2249,20 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
                 if primary(ui, p, "Import chats from drive", Symbol::Receive) {
                     app.start_portable(ui.ctx(), false);
                 }
-                ui.add_space(4.0);
+            } else {
+                ui.add_enabled_ui(app.portable_selected_drive.is_some(), |ui| {
+                    if primary(ui, p, "Export chats to drive", Symbol::Drive) {
+                        app.start_portable(ui.ctx(), true);
+                    }
+                });
             }
-            ui.add_enabled_ui(app.portable_pending.is_none(), |ui| {
-                if primary(ui, p, "Export chats to drive", Symbol::Drive) {
-                    app.start_portable(ui.ctx(), true);
-                }
-            });
         },
     );
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         icon(ui, 17.0, p.muted, Symbol::Shield);
         ui.label(
-            RichText::new("Keep your drive secure. Exported chat files are readable.")
+            RichText::new("Chat files are readable. Keep your drive secure.")
                 .size(12.5)
                 .color(p.muted),
         );
@@ -2252,7 +2366,14 @@ mod layout_tests {
         app.portable_drives.push(crate::portable::DriveInfo {
             root: std::path::PathBuf::from("I:\\"),
             label: "Test USB".into(),
+            space: Some((30_000_000_000, 64_000_000_000)),
         });
+        app.portable_drives.push(crate::portable::DriveInfo {
+            root: std::path::PathBuf::from("J:\\"),
+            label: "Second drive".into(),
+            space: None,
+        });
+        app.portable_selected_drive = Some(std::path::PathBuf::from("I:\\"));
         let context = egui::Context::default();
         let frame = eframe::Frame::_new_kittest();
         for (width, height, theme) in [(548.0, 640.0, Theme::Dark), (320.0, 320.0, Theme::Light)] {
@@ -2287,6 +2408,74 @@ mod layout_tests {
                     matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.job.text == label && screen.intersect(clipped.clip_rect).expand(1.0).contains_rect(Rect::from_min_size(text.pos, text.galley.size())))
                 }), "{label} missing or clipped at {width}x{height}");
             }
+        }
+    }
+
+    #[test]
+    fn drive_tiles_select_the_exact_export_destination() {
+        let mut app = Between::from_paths(Err(anyhow::anyhow!("Offline UI fixture")));
+        app.portable_drives = vec![
+            crate::portable::DriveInfo {
+                root: std::path::PathBuf::from("H:\\"),
+                label: "First drive".into(),
+                space: None,
+            },
+            crate::portable::DriveInfo {
+                root: std::path::PathBuf::from("I:\\"),
+                label: "Second drive".into(),
+                space: None,
+            },
+        ];
+        let context = egui::Context::default();
+        let mut palette = Palette::new(true);
+        palette.motion = false;
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(548.0, 640.0));
+        let frame = |app: &mut Between, events| {
+            context.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| portable_destinations(app, ui, &palette));
+                },
+            )
+        };
+        for (name, root) in [("Second drive", "I:\\"), ("First drive", "H:\\")] {
+            let output = frame(&mut app, vec![]);
+            let center = output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape
+                        && text.galley.job.text == name
+                    {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    } else {
+                        None
+                    }
+                })
+                .expect("Drive tile is visible");
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(
+                app.portable_selected_drive.as_deref(),
+                Some(std::path::Path::new(root))
+            );
         }
     }
 
