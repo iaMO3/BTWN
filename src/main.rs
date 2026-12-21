@@ -558,6 +558,7 @@ struct Between {
     portable_next_scan: Instant,
     portable_pending: Option<portable::Pending>,
     portable_drives: Vec<portable::DriveInfo>,
+    portable_selected_drive: Option<PathBuf>,
     portable_active_drive: Option<PathBuf>,
     portable_seen: Option<String>,
     portable_attempted: Option<String>,
@@ -635,6 +636,7 @@ impl Between {
             portable_next_scan: Instant::now(),
             portable_pending: None,
             portable_drives: Vec::new(),
+            portable_selected_drive: None,
             portable_active_drive: None,
             portable_seen: None,
             portable_attempted: None,
@@ -658,14 +660,18 @@ impl Between {
             return;
         };
         let drive = if export {
-            let mut picker = rfd::FileDialog::new().set_title("Choose the external drive root");
-            if let Some(drive) = self.portable_drives.first() {
-                picker = picker.set_directory(&drive.root);
+            if let Some(selected) = self.portable_selected_drive.as_ref() {
+                Some(selected.clone())
+            } else {
+                let mut picker = rfd::FileDialog::new().set_title("Choose the external drive root");
+                if let Some(drive) = self.portable_drives.first() {
+                    picker = picker.set_directory(&drive.root);
+                }
+                let Some(drive) = picker.pick_folder() else {
+                    return;
+                };
+                Some(drive)
             }
-            let Some(drive) = picker.pick_folder() else {
-                return;
-            };
-            Some(drive)
         } else {
             None
         };
@@ -675,6 +681,13 @@ impl Between {
         }
         if !export {
             self.portable_attempted = pending.as_ref().map(|p| p.snapshot().to_owned());
+        } else if let Some(selected) = drive.as_ref()
+            && self
+                .portable_drives
+                .iter()
+                .any(|item| &item.root == selected)
+        {
+            self.portable_selected_drive = Some(selected.clone());
         }
         self.portable_active_drive = drive
             .clone()
@@ -737,6 +750,11 @@ impl Between {
             match result {
                 Ok(scan) => {
                     self.portable_drives = scan.drives;
+                    if self.portable_selected_drive.as_ref().is_some_and(|root| {
+                        !self.portable_drives.iter().any(|drive| &drive.root == root)
+                    }) {
+                        self.portable_selected_drive = None;
+                    }
                     let pending = scan.pending;
                     if pending.is_none()
                         && let Some(error) = scan.error

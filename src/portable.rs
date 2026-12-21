@@ -33,6 +33,19 @@ pub struct DriveInfo {
     pub label: String,
 }
 
+impl DriveInfo {
+    pub fn display_name(&self) -> String {
+        format!(
+            "{} ({})",
+            self.label,
+            self.root
+                .display()
+                .to_string()
+                .trim_end_matches(['\\', '/'])
+        )
+    }
+}
+
 pub struct Scan {
     pub pending: Option<Pending>,
     pub drives: Vec<DriveInfo>,

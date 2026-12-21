@@ -1923,19 +1923,31 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
         .portable_active_drive
         .as_ref()
         .or_else(|| app.portable_pending.as_ref().map(|pending| &pending.drive))
-        .or_else(|| app.portable_drives.first().map(|drive| &drive.root));
+        .or(app.portable_selected_drive.as_ref())
+        .or_else(|| (app.portable_drives.len() == 1).then(|| &app.portable_drives[0].root));
+    let detected = !app.portable_drives.is_empty();
+    let needs_selection = selected.is_none() && detected;
     let drive_name = selected.map_or_else(
-        || "External drive".into(),
+        || {
+            if needs_selection {
+                "Choose a drive".into()
+            } else {
+                "External drive".into()
+            }
+        },
         |root| {
-            let label = app
-                .portable_drives
+            app.portable_drives
                 .iter()
                 .find(|drive| &drive.root == root)
-                .map_or("External drive", |drive| drive.label.as_str());
-            format!(
-                "{label} ({})",
-                root.display().to_string().trim_end_matches(['\\', '/'])
-            )
+                .map_or_else(
+                    || {
+                        format!(
+                            "External drive ({})",
+                            root.display().to_string().trim_end_matches(['\\', '/'])
+                        )
+                    },
+                    crate::portable::DriveInfo::display_name,
+                )
         },
     );
     let connected = selected.is_some();
@@ -1945,6 +1957,8 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
         ("Import ready", GREEN)
     } else if connected {
         ("Connected", GREEN)
+    } else if detected {
+        ("Drives found", GREEN)
     } else {
         ("No drive", p.muted)
     };
@@ -1957,10 +1971,12 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
         name: &drive_name,
         role: if connected {
             "External drive"
+        } else if detected {
+            "Select destination"
         } else {
             "Connect a USB drive"
         },
-        icon: EndpointIcon::Drive(connected),
+        icon: EndpointIcon::Drive(connected || detected),
     };
     draw_connection_card(
         app,
@@ -1974,7 +1990,7 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
             },
             caption,
             color,
-            searching: !connected,
+            searching: !connected && !detected,
             transferring: busy
                 && app
                     .portable_progress
@@ -1984,6 +2000,40 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
         },
     );
     ui.add_space(6.0);
+    if app.portable_pending.is_none() && !busy && detected {
+        ui.horizontal(|ui| {
+            icon(ui, 17.0, p.muted, Symbol::Drive);
+            ui.label(RichText::new("Destination").strong());
+            let label = app
+                .portable_selected_drive
+                .as_ref()
+                .and_then(|root| app.portable_drives.iter().find(|drive| &drive.root == root))
+                .map_or_else(
+                    || "Select a drive".into(),
+                    crate::portable::DriveInfo::display_name,
+                );
+            ui.spacing_mut().interact_size.y = 32.0;
+            egui::ComboBox::from_id_salt("portable-drive-picker")
+                .selected_text(label)
+                .width((ui.available_width() - 3.0).max(1.0))
+                .show_ui(ui, |ui| {
+                    for drive in &app.portable_drives {
+                        ui.selectable_value(
+                            &mut app.portable_selected_drive,
+                            Some(drive.root.clone()),
+                            drive.display_name(),
+                        );
+                    }
+                    ui.separator();
+                    ui.selectable_value(
+                        &mut app.portable_selected_drive,
+                        None,
+                        "Choose in File Explorer",
+                    );
+                });
+        });
+        ui.add_space(6.0);
+    }
     if let Some(pending) = &app.portable_pending {
         ui.label(
             RichText::new(format!(
@@ -2010,7 +2060,7 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
             p.warning
         } else if busy {
             BLUE
-        } else if !connected {
+        } else if !connected && !detected {
             p.muted
         } else {
             GREEN
@@ -2049,6 +2099,8 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
                     "Export complete"
                 } else if app.portable_pending.is_some() {
                     "Ready to import"
+                } else if needs_selection {
+                    "Choose destination"
                 } else if connected {
                     "Ready to export"
                 } else {
@@ -2059,9 +2111,13 @@ fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &
         });
         let status = if app.portable_status
             == "Connect a drive or export your chats to take them with you."
-            && connected
+            && (connected || detected)
         {
-            "Select Export chats to drive and choose the destination."
+            if app.portable_selected_drive.is_some() {
+                "Ready to save your chats to the selected drive."
+            } else {
+                "Select a drive above or choose the destination in File Explorer."
+            }
         } else {
             app.portable_status.as_str()
         };
