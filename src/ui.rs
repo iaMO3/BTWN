@@ -1881,7 +1881,17 @@ fn status(app: &Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
     card(p).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
-            let shape = if paused { Symbol::Pause } else if failed || color == p.warning { Symbol::Alert } else if completion.is_some() && color == GREEN { Symbol::Tick } else if matches!(phase, Some(Phase::Waiting | Phase::Ready)) { Symbol::Clock } else { Symbol::Sync };
+            let shape = if paused {
+                Symbol::Pause
+            } else if failed || color == p.warning {
+                Symbol::Alert
+            } else if completion.is_some() && color == GREEN {
+                Symbol::Tick
+            } else if matches!(phase, Some(Phase::Waiting | Phase::Ready)) {
+                Symbol::Clock
+            } else {
+                Symbol::Sync
+            };
             status_mark(ui, color, shape);
             ui.add(egui::Label::new(RichText::new(title).size(16.0).strong()).wrap());
         });
@@ -1889,7 +1899,11 @@ fn status(app: &Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
         let instruction = if paused && app.error {
             &app.status
         } else if paused && !app.delivery.peer_found {
-            "The paired PC is offline. Resume will continue when it reconnects, or you can stop this sync."
+            if view.laptop {
+                "The hosting PC is offline. Reconnect to resume or stop this sync."
+            } else {
+                "The paired PC is offline. You can resume the job now or stop it."
+            }
         } else if paused {
             "Sync is paused. Resume to continue, or stop to start over."
         } else if completion.as_ref().is_some_and(|(_, color)| *color == BLUE) {
@@ -1924,12 +1938,24 @@ fn transfer_active(view: &View<'_>) -> bool {
     })
 }
 
+fn network_job_active(app: &Between, view: &View<'_>) -> bool {
+    let Some(mode) = app.delivery.control.mode else {
+        return false;
+    };
+    if app.pause.active() || view.busy || transfer_active(view) || mode == Mode::Automatic {
+        return true;
+    }
+    !app.error
+        && view
+            .shown
+            .is_none_or(|status| !matches!(status.phase, Phase::Done | Phase::Failed))
+}
+
 fn sync_options(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
     if !view.paired {
         return;
     }
-    let editable =
-        app.command.is_none() && !view.busy && !transfer_active(view) && !app.pause.active();
+    let editable = app.command.is_none() && !network_job_active(app, view);
     ui.add_enabled_ui(editable, |ui| {
         direction(app, ui, p, view.laptop);
         ui.add_space(9.0);
@@ -1981,32 +2007,44 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
         return;
     }
     let paused = app.pause.active();
-    let transferring = transfer_active(view);
     let available = app.command.is_none() && app.link_error.is_none() && app.delivery.peer_found;
     // The host owns the job and can change it even when the other PC goes offline.
     let can_control = app.command.is_none() && (!view.laptop || available);
-    let start_ready = !paused && !view.busy && !transferring;
-    let can_pause = app.delivery.control.mode.is_some()
-        && (paused
-            || transferring
-            || view.busy
-            || app.delivery.control.mode == Some(Mode::Automatic)
-            || view
-                .shown
-                .is_some_and(|s| matches!(s.phase, Phase::Ready | Phase::Waiting)));
-    if can_pause && !start_ready {
-        ui.add_enabled_ui(can_control, |ui| {
+    if network_job_active(app, view) {
+        ui.horizontal(|ui| {
+            let width = ui.available_width() - ui.spacing().item_spacing.x;
             let (label, icon) = if paused {
                 ("Resume sync", Symbol::Right)
             } else {
                 ("Pause sync", Symbol::Pause)
             };
-            if primary(ui, p, label, icon) {
+            if ui
+                .add_enabled_ui(can_control, |ui| {
+                    action_button(ui, p, label, icon, true, vec2(width * 0.60, 46.0)).clicked()
+                })
+                .inner
+            {
                 app.set_control(ui.ctx(), Command::SetPaused(!paused));
+            }
+            if ui
+                .add_enabled_ui(can_control && app.command.is_none(), |ui| {
+                    action_button(
+                        ui,
+                        p,
+                        "Stop sync",
+                        Symbol::Close,
+                        false,
+                        vec2(width * 0.40, 46.0),
+                    )
+                    .clicked()
+                })
+                .inner
+            {
+                app.set_control(ui.ctx(), Command::Stop);
             }
         });
     } else {
-        ui.add_enabled_ui(available && start_ready, |ui| {
+        ui.add_enabled_ui(available && !view.busy, |ui| {
             if primary(ui, p, "Start sync", Symbol::Sync) {
                 app.set_control(
                     ui.ctx(),
@@ -2015,20 +2053,6 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
                         projects: app.settings.projects,
                     },
                 );
-            }
-        });
-        if can_pause {
-            ui.vertical_centered(|ui| {
-                if secondary(ui, p, "Pause sync", Symbol::Pause, available, None) {
-                    app.set_control(ui.ctx(), Command::SetPaused(true));
-                }
-            });
-        }
-    }
-    if app.delivery.control.mode.is_some() && (can_pause || !app.delivery.peer_found) {
-        ui.vertical_centered(|ui| {
-            if secondary(ui, p, "Stop sync", Symbol::Close, can_control, None) {
-                app.set_control(ui.ctx(), Command::Stop);
             }
         });
     }
