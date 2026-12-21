@@ -629,7 +629,7 @@ impl Client {
         let mut done = 0;
         progress(done, total);
         for row in rows {
-            self.pause.wait();
+            self.pause.wait()?;
             if let (Some(profile), Some(relative)) =
                 (local_profile, row.path.strip_prefix(&chat_data))
             {
@@ -678,7 +678,7 @@ impl Client {
         progress: &impl Fn(u64),
     ) -> Result<()> {
         loop {
-            self.pause.wait();
+            self.pause.wait()?;
             match self.receive_once(row, cache, destination, progress) {
                 Err(error) if control::interrupted(&error) => continue,
                 result => return result,
@@ -689,7 +689,7 @@ impl Client {
     pub fn receive_project(&self, row: &Entry, cache: &Path, destination: &Path) -> Result<()> {
         let blob = object(cache, &row.sha256)?;
         loop {
-            self.pause.wait();
+            self.pause.wait()?;
             let result = (|| -> Result<()> {
                 if blob.is_file()
                     && blob.metadata()?.len() == row.bytes
@@ -749,7 +749,7 @@ impl Client {
 
     pub fn upload_object(&self, row: &Entry, path: &Path) -> Result<()> {
         loop {
-            self.pause.wait();
+            self.pause.wait()?;
             match self.upload_once(row, path) {
                 Err(error) if control::interrupted(&error) => continue,
                 result => return result,
@@ -773,7 +773,12 @@ impl Client {
         Ok(())
     }
 
-    pub fn upload(&self, offer: &Offer, folder: &Path, progress: impl Fn(&str)) -> Result<()> {
+    pub fn upload(
+        &self,
+        offer: &Offer,
+        folder: &Path,
+        progress: impl Fn(&str) -> Result<()>,
+    ) -> Result<()> {
         offer.validate(LAPTOP)?;
         for (index, row) in offer.files.iter().enumerate() {
             self.upload_object(row, &scoped(folder, &row.path)?)?;
@@ -782,7 +787,7 @@ impl Client {
                     "Checking files to send · {}/{}",
                     index + 1,
                     offer.files.len()
-                ));
+                ))?;
             }
         }
         let json = serde_json::to_vec(offer)?;
@@ -1146,6 +1151,21 @@ mod tests {
             assert_eq!(resumed.mode, Some(mode));
             assert_eq!(resumed.job, chosen.job);
         }
+        let paused = desktop_client.command(Command::SetPaused(true))?;
+        assert!(paused.paused);
+        let stopped = desktop_client.command(Command::Stop)?;
+        assert!(!stopped.paused && stopped.mode.is_none());
+        assert_ne!(stopped.job, paused.job);
+        let restarted = client.command(Command::Start {
+            mode: control::Mode::LaptopToDesktop,
+            projects: true,
+        })?;
+        assert!(!restarted.paused && restarted.job > stopped.job);
+        let cancelled = Pause::default();
+        cancelled.set(true);
+        cancelled.stop();
+        assert!(cancelled.wait().is_err());
+        assert!(cancelled.check_io().is_err());
         let mut bad = pair.clone();
         bad.fingerprint = "0".repeat(64);
         assert!(Client::new(bad)?.ping().is_err());
@@ -1173,7 +1193,7 @@ mod tests {
             snapshot: tag.into(),
             files: vec![entry.clone()],
         };
-        client.upload(&offer, &outgoing, |_| {})?;
+        client.upload(&offer, &outgoing, |_| Ok(()))?;
         let offer = client
             .offer(LAPTOP)?
             .context("Laptop offer was not published")?;

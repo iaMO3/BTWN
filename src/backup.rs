@@ -524,7 +524,11 @@ fn excluded(name: &str) -> bool {
         .any(|ext| n.ends_with(ext))
 }
 
-pub fn scan_projects(home: &Path, cache: &Path, progress: &impl Fn(&str)) -> Result<Vec<Entry>> {
+pub fn scan_projects(
+    home: &Path,
+    cache: &Path,
+    progress: &impl Fn(&str) -> Result<()>,
+) -> Result<Vec<Entry>> {
     let roots = project_roots(&home.join(codex::DATABASES[0]))?;
     let cache_index = cache.join("project-stamps.json");
     let old: HashMap<PathBuf, ProjectStamp> = if cache_index.is_file() {
@@ -557,7 +561,7 @@ pub fn scan_projects(home: &Path, cache: &Path, progress: &impl Fn(&str)) -> Res
             );
             continue;
         }
-        progress(&format!("Preparing project · {name}"));
+        progress(&format!("Preparing project · {name}"))?;
         for node in WalkDir::new(&root)
             .sort_by_file_name()
             .follow_links(false)
@@ -737,7 +741,7 @@ pub fn publish(
     objects: Option<&Path>,
     source: &str,
     project_files: Vec<Entry>,
-    progress: &impl Fn(&str),
+    progress: &impl Fn(&str) -> Result<()>,
 ) -> Result<Offer> {
     let app = codex::App::locate()?;
     let now = time::OffsetDateTime::now_utc().format(&time::macros::format_description!(
@@ -758,7 +762,7 @@ pub fn publish(
         next_catalog: PublishCatalog::default(),
         entries: BTreeMap::new(),
     };
-    progress("Checking local chats for changes");
+    progress("Checking local chats for changes")?;
     let guard = LiveGuard::capture(home)?;
     let raw = raw_files(home)?;
     copy_databases(home, &data)?;
@@ -778,7 +782,7 @@ pub fn publish(
     let tokens = codex::read_profiles(&app, &data, None, progress)?;
     write(&root.join(sidebar::MANIFEST), &layout)?;
     write(&root.join("HISTORY.json"), &tokens)?;
-    progress("Checking chat attachments");
+    progress("Checking chat attachments")?;
     let assets = collect_assets(&raw, &mut staged)?;
     write(&root.join("ASSETS.json"), &assets)?;
     let count = project_files.len();
@@ -891,10 +895,14 @@ fn chat_changes(
     local_raw: &[Raw],
     unchanged_ancestors: &HashSet<String>,
     match_sender: bool,
+    original_chat: Option<&str>,
 ) -> (HashSet<String>, HashSet<String>) {
     let mut selected = HashSet::new();
     let mut review = HashSet::new();
     for (id, incoming) in source {
+        if original_chat.is_some_and(|target| target != id) {
+            continue;
+        }
         match local.get(id) {
             None => {
                 selected.insert(id.clone());
@@ -1041,7 +1049,8 @@ fn merge(
     remote_ids: &HashSet<String>,
     all_ids: &HashSet<String>,
     workspaces: &Path,
-    projects: &Path,
+    projects: &ProjectFolders,
+    import_project_metadata: bool,
 ) -> Result<()> {
     let mut connection = codex::connect(&candidate.join(codex::DATABASES[0]))?;
     connection.execute(
@@ -1093,13 +1102,15 @@ fn merge(
     for id in all_ids {
         tx.execute("INSERT INTO physical VALUES(?)", [id])?;
     }
-    for table in ["projects", "project_roots", "thread_sections"] {
-        ensure_schema(&tx, "main", "incoming", table)?;
-        if table != "project_roots" {
-            tx.execute(
-                &format!("INSERT OR IGNORE INTO {table} SELECT * FROM incoming.{table}"),
-                [],
-            )?;
+    if import_project_metadata {
+        for table in ["projects", "project_roots", "thread_sections"] {
+            ensure_schema(&tx, "main", "incoming", table)?;
+            if table != "project_roots" {
+                tx.execute(
+                    &format!("INSERT OR IGNORE INTO {table} SELECT * FROM incoming.{table}"),
+                    [],
+                )?;
+            }
         }
     }
     let mut roots = HashMap::new();
@@ -1107,11 +1118,14 @@ fn merge(
         roots.entry(id).or_insert(path);
     }
     let existing = roots.keys().cloned().collect::<HashSet<_>>();
-    for (id, position, path) in incoming_roots {
+    for (id, position, path) in incoming_roots
+        .into_iter()
+        .filter(|_| import_project_metadata)
+    {
         if existing.contains(&id) {
             continue;
         }
-        let folder = scoped(projects, &project_name(Path::new(&path))?)?;
+        let folder = projects.folder(&project_name(Path::new(&path))?)?;
         fs::create_dir_all(&folder)?;
         let path = windows_path(&folder);
         tx.execute(
@@ -1171,7 +1185,7 @@ fn merge(
     Ok(())
 }
 
-pub fn project_destination(home: &Path) -> Result<PathBuf> {
+fn default_project_destination(home: &Path) -> Result<PathBuf> {
     Ok(home
         .parent()
         .context("No user folder")?
@@ -1187,45 +1201,76 @@ struct ProjectFolders {
 
 impl ProjectFolders {
     fn for_profile(home: &Path, destination: Option<&Path>) -> Result<Self> {
-        let fallback = match destination {
-            Some(path) => path.to_path_buf(),
-            None => project_destination(home)?,
-        };
-        ensure!(
-            fallback.is_absolute() && fallback.parent().is_some(),
-            "Choose a project folder inside a drive"
-        );
-        if fallback.exists() {
-            let resolved = fallback.canonicalize()?;
-            let profile = home.canonicalize()?;
-            ensure!(
-                resolved.is_dir()
-                    && !resolved.starts_with(&profile)
-                    && !profile.starts_with(&resolved),
-                "Choose a folder apart from the Codex profile"
-            );
-        }
+        let profile = home.canonicalize()?;
         let mut registered = HashMap::new();
+        let mut folders = HashSet::new();
         for (_, _, path) in project_roots(&home.join(codex::DATABASES[0]))? {
             let folder = PathBuf::from(path);
             if !folder.is_dir() {
                 continue;
             }
-            let name = project_name(&folder)?.to_ascii_lowercase();
             let resolved = folder.canonicalize()?;
             if resolved.parent().is_none()
-                || home.starts_with(&resolved)
-                || resolved.starts_with(home)
+                || profile.starts_with(&resolved)
+                || resolved.starts_with(&profile)
             {
                 continue;
             }
+            let name = project_name(&folder)?.to_ascii_lowercase();
+            folders.insert(resolved.clone());
             registered.entry(name).or_insert(resolved);
+        }
+        let fallback = match destination {
+            Some(path) => path.to_path_buf(),
+            None => detected_collection(folders).unwrap_or(default_project_destination(home)?),
+        };
+        ensure!(
+            fallback.is_absolute() && fallback.parent().is_some(),
+            "Choose a project folder inside a drive"
+        );
+        if let Some(ancestor) = fallback.ancestors().find(|p| p.exists()) {
+            let resolved = ancestor.canonicalize()?;
+            ensure!(
+                resolved.is_dir()
+                    && !resolved.starts_with(&profile)
+                    && (ancestor != fallback || !profile.starts_with(&resolved)),
+                "Choose a folder apart from the Codex profile"
+            );
         }
         Ok(Self {
             fallback,
             registered,
         })
     }
+
+    fn folder(&self, name: &str) -> Result<PathBuf> {
+        if let Some(path) = self.registered.get(&name.to_ascii_lowercase()) {
+            return Ok(path.clone());
+        }
+        scoped(&self.fallback, name)
+    }
+}
+
+fn detected_collection(folders: HashSet<PathBuf>) -> Option<PathBuf> {
+    let mut parents = HashMap::<PathBuf, usize>::new();
+    for folder in &folders {
+        let Some(parent) = folder.parent() else {
+            continue;
+        };
+        if parent.parent().is_some() && !folders.contains(parent) {
+            *parents.entry(parent.to_owned()).or_default() += 1;
+        }
+    }
+    // Use locations backed by multiple distinct projects. Duplicate sidebar entries do not vote.
+    parents
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .max_by(|(a, ac), (b, bc)| ac.cmp(bc).then_with(|| a.cmp(b).reverse()))
+        .map(|(path, _)| path)
+}
+
+pub fn project_destination(home: &Path) -> Result<PathBuf> {
+    Ok(ProjectFolders::for_profile(home, None)?.fallback)
 }
 
 fn project_target(
@@ -1237,10 +1282,8 @@ fn project_target(
     let (project, file) = relative
         .split_once('/')
         .context("Project file has no project folder")?;
-    let (root, path) = match folders.registered.get(&project.to_ascii_lowercase()) {
-        Some(root) => (root, scoped(root, file)?),
-        None => (&folders.fallback, scoped(&folders.fallback, &relative)?),
-    };
+    let root = folders.folder(project)?;
+    let path = scoped(&root, file)?;
     if path.is_file() && path.metadata()?.len() == row.bytes && hash(&path)? == row.sha256 {
         return Ok(None);
     }
@@ -1248,7 +1291,7 @@ fn project_target(
         || path
             .ancestors()
             .skip(1)
-            .take_while(|p| p.starts_with(root))
+            .take_while(|p| p.starts_with(&root))
             .any(Path::is_file)
     {
         ensure!(is_hash(&row.sha256), "Invalid project checksum");
@@ -1274,13 +1317,13 @@ fn add_project_files(
     target: &ProjectFolders,
     received: &Path,
     fetch: ProjectFetch<'_>,
-    progress: &(impl Fn(&str) + Sync),
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
 ) -> Result<(usize, usize)> {
     let projects: Projects = read(&data.join("PROJECTS.json"))?;
     let mut conflicts = 0;
     let mut added = 0;
     for archive in projects.archives {
-        progress("Copying project files · preserving local edits");
+        progress("Copying project files · preserving local edits")?;
         let name = scoped(&root.join("ProjectArchives").join(tag), &archive.name)?;
         let mut zip = None;
         for row in archive.files {
@@ -1320,7 +1363,7 @@ fn add_project_files(
                 "Checking existing project files · {}/{}",
                 index + 1,
                 total
-            ));
+            ))?;
         }
     }
     let total = planned.len();
@@ -1361,7 +1404,7 @@ fn add_project_files(
                         }
                         let checked = done.fetch_add(1, Ordering::Relaxed) + 1;
                         if checked == 1 || checked % 25 == 0 || checked == total {
-                            progress(&format!("Copying needed project files · {checked}/{total}"));
+                            progress(&format!("Copying needed project files · {checked}/{total}"))?;
                         }
                     }
                     Ok((added, conflicts))
@@ -1385,9 +1428,14 @@ fn add_project_files(
     Ok((added, conflicts))
 }
 
-fn add_assets(data: &Path, received: &Path, fetch: ProjectFetch<'_>) -> Result<usize> {
+fn add_assets(
+    data: &Path,
+    received: &Path,
+    fetch: ProjectFetch<'_>,
+) -> Result<(usize, HashMap<String, String>)> {
     let assets: Vec<Asset> = read(&data.join("ASSETS.json"))?;
     let mut count = 0;
+    let mut paths = HashMap::new();
     for asset in assets {
         let (Some(object), Some(digest)) = (asset.object, asset.sha256) else {
             continue;
@@ -1400,21 +1448,130 @@ fn add_assets(data: &Path, received: &Path, fetch: ProjectFetch<'_>) -> Result<u
             .and_then(|p| p.to_str())
             .unwrap_or("attachment");
         let out = scoped(&received.join("Attachments").join(&digest), name)?;
-        if out.is_file() && hash(&out)? == digest {
-            continue;
+        if !out.is_file() || hash(&out)? != digest {
+            fetch(&source, None)?;
+            let mut input = fs::File::open(&source)?;
+            verified_stream(&mut input, &out, source.metadata()?.len(), &digest)?;
+            count += 1;
         }
-        fetch(&source, None)?;
-        let mut input = fs::File::open(&source)?;
-        verified_stream(&mut input, &out, source.metadata()?.len(), &digest)?;
-        count += 1;
+        paths.insert(
+            codex::logical_path(&windows_path(&original)),
+            windows_path(&out),
+        );
     }
+    Ok((count, paths))
+}
+
+fn reconnect_local_images(
+    home: &Path,
+    paths: &HashMap<String, String>,
+    is_open: &impl Fn() -> Result<bool>,
+) -> Result<usize> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    let mut db = codex::connect(&home.join(codex::DATABASES[1]))?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut count = 0;
+    {
+        let mut items = tx.prepare(
+            "SELECT thread_id, turn_id, item_id, item_json FROM thread_items
+             WHERE item_type = 'userMessage' AND instr(item_json, 'localImage') > 0",
+        )?;
+        let rows = items
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut update = tx.prepare(
+            "UPDATE thread_items SET item_json = ? WHERE thread_id = ? AND turn_id = ? AND item_id = ?",
+        )?;
+        for (thread, turn, item, stored) in rows {
+            let mut message: Value = serde_json::from_str(&stored)?;
+            let Some(content) = message["content"].as_array_mut() else {
+                continue;
+            };
+            let mut changed = false;
+            for attachment in content {
+                if attachment["type"] != "localImage" {
+                    continue;
+                }
+                let Some(old) = attachment["path"].as_str() else {
+                    continue;
+                };
+                if let Some(local) = paths.get(&codex::logical_path(old))
+                    && !Path::new(old).is_file()
+                {
+                    attachment["path"] = json!(local);
+                    count += 1;
+                    changed = true;
+                }
+            }
+            if changed {
+                update.execute(params![
+                    serde_json::to_string(&message)?,
+                    thread,
+                    turn,
+                    item
+                ])?;
+            }
+        }
+    }
+    if count > 0 {
+        ensure!(
+            !is_open()?,
+            "Close Codex to reconnect the received chat images."
+        );
+    }
+    tx.commit()?;
     Ok(count)
+}
+
+pub fn repair_received_images(home: &Path, base: &Path, snapshot: &str) -> Result<usize> {
+    ensure!(
+        !codex::is_open()?,
+        "Fully quit Codex before repairing attachments."
+    );
+    ensure!(!snapshot.contains(['/', '\\']), "Invalid snapshot name");
+    let download = scoped(&base.join("Incoming"), snapshot)?;
+    let root = scoped(&download.join("Snapshots"), snapshot)?;
+    let pointer: Pointer = read(&download.join("CURRENT.json"))?;
+    let manifest = root.join("TRANSFER.json");
+    ensure!(
+        pointer.snapshot == snapshot && pointer.manifest_sha256 == hash(&manifest)?,
+        "The received snapshot index did not verify"
+    );
+    let index: Index = read(&manifest)?;
+    let assets = index
+        .files
+        .iter()
+        .find(|file| file.path == "ASSETS.json")
+        .context("This snapshot has no attachment index")?;
+    ensure!(
+        hash(&root.join("ASSETS.json"))? == assets.sha256,
+        "The attachment index did not verify"
+    );
+    let receipt = scoped(&base.join("Received"), snapshot)?.join("DONE.json");
+    ensure!(
+        receipt.is_file(),
+        "Complete this transfer before repairing its images."
+    );
+    let (_, paths) = add_assets(&root, &base.join("Received"), &|_, _| {
+        anyhow::bail!("A received attachment is missing. Try syncing again.")
+    })?;
+    reconnect_local_images(home, &paths, &codex::is_open)
 }
 
 #[derive(Clone, Copy, Default)]
 pub struct RestoreOptions<'a> {
     pub match_sender: bool,
     pub projects_folder: Option<&'a Path>,
+    pub original_chat: Option<&'a str>,
 }
 
 pub fn apply(
@@ -1424,7 +1581,7 @@ pub fn apply(
     source: &str,
     options: RestoreOptions<'_>,
     fetch: ProjectFetch<'_>,
-    progress: &(impl Fn(&str) + Sync),
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
 ) -> Result<String> {
     apply_checked(
         download,
@@ -1436,6 +1593,63 @@ pub fn apply(
         progress,
         codex::is_open,
     )
+}
+
+pub fn update_original_chat(
+    home: &Path,
+    base: &Path,
+    snapshot: &str,
+    id: &str,
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
+) -> Result<String> {
+    ensure!(
+        !codex::is_open()?,
+        "Fully quit Codex before updating the original chat."
+    );
+    ensure!(
+        !base.join("INSTALL-IN-PROGRESS.json").exists(),
+        "A previous BTWN restore needs attention before updating this chat."
+    );
+    ensure!(!snapshot.contains(['/', '\\']), "Invalid snapshot name");
+    ensure!(uuid::Uuid::parse_str(id).is_ok(), "Invalid chat ID");
+    let download = scoped(&base.join("Incoming"), snapshot)?;
+    let report = scoped(&base.join("Received"), snapshot)?.join("DONE.json");
+    ensure!(
+        report.is_file(),
+        "Complete this transfer before updating the original chat."
+    );
+    let pointer: Pointer = read(&download.join("CURRENT.json"))?;
+    ensure!(
+        pointer.snapshot == snapshot,
+        "The received snapshot name does not match."
+    );
+    let resolution = scoped(&base.join("Original chats"), id)?;
+    let summary = apply(
+        &download,
+        home,
+        &resolution,
+        crate::lan::PC,
+        RestoreOptions {
+            match_sender: true,
+            projects_folder: None,
+            original_chat: Some(id),
+        },
+        &|_, _| anyhow::bail!("Unexpected file transfer while updating the original chat"),
+        progress,
+    )?;
+    let receipt: Value = read(&scoped(&resolution.join("Received"), snapshot)?.join("DONE.json"))?;
+    let images = match repair_received_images(home, base, snapshot) {
+        Ok(count) => format!("{count} image links reconnected."),
+        Err(error) => format!("Image repair needs attention. {error:#}"),
+    };
+    let preserved = receipt["backup"]
+        .as_str()
+        .map_or_else(String::new, |folder| {
+            format!("\nVerified laptop backup: {folder}")
+        });
+    Ok(format!(
+        "{summary}\nOriginal chat ID: {id}{preserved}\n{images}"
+    ))
 }
 
 pub fn confirmed(
@@ -1464,7 +1678,9 @@ fn cached_receipt(
         return Ok(None);
     };
     let destination = options.projects_folder.map(windows_path);
-    if receipt["match_sender"].as_bool() != Some(options.match_sender)
+    if (file == "DONE.json" && receipt["attachment_links_version"].as_u64() != Some(1))
+        || receipt["match_sender"].as_bool() != Some(options.match_sender)
+        || receipt["original_chat"].as_str() != options.original_chat
         || receipt["projects_folder"].as_str() != destination.as_deref()
         || receipt["installed_revision"].as_str() != Some(revision(home)?.as_str())
     {
@@ -1543,9 +1759,21 @@ fn finish_files(
     mut receipt: Value,
     options: RestoreOptions<'_>,
     fetch: ProjectFetch<'_>,
-    progress: &(impl Fn(&str) + Sync),
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
+    is_open: &impl Fn() -> Result<bool>,
 ) -> Result<String> {
-    progress("Chats and sidebar verified · copying project files");
+    if options.original_chat.is_some() {
+        receipt["attachment_links_version"] = json!(1);
+        write(
+            &scoped(&backup_base.join("Received"), snapshot)?.join("DONE.json"),
+            &receipt,
+        )?;
+        return Ok(receipt["summary"]
+            .as_str()
+            .unwrap_or("Original chat verified")
+            .to_owned());
+    }
+    progress("Chats and sidebar verified · copying project files")?;
     let (added, conflicts) = add_project_files(
         download,
         snapshot,
@@ -1555,8 +1783,9 @@ fn finish_files(
         fetch,
         progress,
     )?;
-    progress("Chats and sidebar verified · copying attachments");
-    let assets = add_assets(root, &backup_base.join("Received"), fetch)?;
+    progress("Chats and sidebar verified · copying attachments")?;
+    let (assets, paths) = add_assets(root, &backup_base.join("Received"), fetch)?;
+    let reconnected = reconnect_local_images(home, &paths, is_open)?;
     let mut summary = receipt["summary"]
         .as_str()
         .unwrap_or("Chats and sidebar verified")
@@ -1571,6 +1800,9 @@ fn finish_files(
     }
     receipt["summary"] = json!(summary);
     receipt["attachments"] = json!(assets);
+    receipt["reconnected_images"] = json!(reconnected);
+    receipt["attachment_links_version"] = json!(1);
+    receipt["installed_revision"] = json!(revision(home)?);
     receipt["project_files_added"] = json!(added);
     receipt["project_conflicts"] = json!(conflicts);
     write(
@@ -1609,7 +1841,7 @@ fn apply_checked(
     source: &str,
     options: RestoreOptions<'_>,
     fetch: ProjectFetch<'_>,
-    progress: &(impl Fn(&str) + Sync),
+    progress: &(impl Fn(&str) -> Result<()> + Sync),
     is_open: impl Fn() -> Result<bool>,
 ) -> Result<String> {
     let ptr: Pointer = read(&download.join("CURRENT.json"))?;
@@ -1645,6 +1877,7 @@ fn apply_checked(
             options,
             fetch,
             progress,
+            &is_open,
         );
     }
     ensure!(
@@ -1693,7 +1926,7 @@ fn apply_checked(
     let work = tempfile::tempdir_in(&base)?;
     let candidate = work.path().join("candidate");
     let incoming = work.path().join("incoming");
-    progress("Comparing incoming and local chats");
+    progress("Comparing incoming and local chats")?;
     copy_databases(&data, &incoming)?;
     let catalog = root.join("HISTORY.json");
     let source_tokens: BTreeMap<String, Vec<String>> =
@@ -1720,6 +1953,12 @@ fn apply_checked(
     for (id, _, _) in &registered {
         known.entry(id.clone()).or_default();
     }
+    if let Some(id) = options.original_chat {
+        ensure!(
+            source_tokens.contains_key(id) && known.contains_key(id),
+            "The original chat must exist on both computers."
+        );
+    }
     let unchanged = unchanged_ancestors(
         &source_tokens,
         &known,
@@ -1734,13 +1973,22 @@ fn apply_checked(
         &local_raw,
         &unchanged,
         options.match_sender,
+        options.original_chat,
     );
+    if let Some(id) = options.original_chat {
+        ensure!(
+            !review.contains(id),
+            "The original chat shares a history file with a separate laptop chat. Both were kept."
+        );
+    }
     let project_folders = ProjectFolders::for_profile(home, options.projects_folder)?;
     let manifest = sidebar::MANIFESTS
         .into_iter()
         .find(|name| index.files.iter().any(|row| row.path == *name));
-    let has_sidebar = manifest.is_some();
-    let layout = if let Some(manifest) = manifest {
+    let has_sidebar = manifest.is_some() && options.original_chat.is_none();
+    let layout = if options.original_chat.is_some() {
+        sidebar::Sidebar::default()
+    } else if let Some(manifest) = manifest {
         read(&root.join(manifest))?
     } else {
         sidebar::export(None, &incoming.join(codex::DATABASES[0]))?
@@ -1781,7 +2029,7 @@ fn apply_checked(
             previous_versions.len()
         ));
     }
-    let mut receipt = json!({"chats":remote_ids.len(),"chat_conflicts":review.len(),"reviewed_ids":review,"backup":base,"profile":windows_path(home),"summary":summary,"sidebar_verified":has_sidebar,"match_sender":options.match_sender,"projects_folder":options.projects_folder.map(windows_path)});
+    let mut receipt = json!({"chats":remote_ids.len(),"chat_conflicts":review.len(),"reviewed_ids":review,"backup":base,"profile":windows_path(home),"summary":summary,"sidebar_verified":has_sidebar,"match_sender":options.match_sender,"projects_folder":options.projects_folder.map(windows_path),"original_chat":options.original_chat});
     if remote_ids.is_empty() && layout.is_empty() {
         guard.check(home, &is_open)?;
         receipt["backup"] = Value::Null;
@@ -1797,6 +2045,7 @@ fn apply_checked(
             options,
             fetch,
             progress,
+            &is_open,
         );
     }
     let mut all_ids = scope(&remote_raw, &remote_ids);
@@ -1839,17 +2088,22 @@ fn apply_checked(
         &remote_ids,
         &all_ids,
         &received.join("Workspaces"),
-        &project_folders.fallback,
+        &project_folders,
+        options.original_chat.is_none(),
     )?;
     let before_sidebar = sidebar::state(home)?;
     let source_ids = source_tokens.keys().cloned().collect::<HashSet<_>>();
-    let merged_sidebar = sidebar::apply(
-        &layout,
-        home,
-        &mut codex::connect(&candidate.join(codex::DATABASES[0]))?,
-        before_sidebar.clone(),
-        &source_ids,
-    )?;
+    let merged_sidebar = if options.original_chat.is_some() {
+        before_sidebar.clone()
+    } else {
+        sidebar::apply(
+            &layout,
+            home,
+            &mut codex::connect(&candidate.join(codex::DATABASES[0]))?,
+            before_sidebar.clone(),
+            &source_ids,
+        )?
+    };
     let mut protected = local_tokens
         .iter()
         .filter(|(id, _)| local_only.contains(*id))
@@ -1875,7 +2129,10 @@ fn apply_checked(
     );
     for (id, expected) in source_tokens
         .iter()
-        .filter(|(id, _)| remote_ids.contains(*id) || options.match_sender && !review.contains(*id))
+        .filter(|(id, _)| {
+            remote_ids.contains(*id)
+                || options.original_chat.is_none() && options.match_sender && !review.contains(*id)
+        })
         .chain(protected.iter())
     {
         ensure!(
@@ -1966,6 +2223,7 @@ fn apply_checked(
     drop(guard);
     checkpoint(home)?;
     let closed_revision = revision(home)?;
+    progress("Applying verified chats")?;
     // Keep the recovery folder before any operation can change the live profile.
     let _ = recovery_dir.keep();
     if !verified_previous.is_empty() {
@@ -1978,7 +2236,6 @@ fn apply_checked(
         &journal,
         &json!({"original":original,"database_backup":rollback,"old_paths":old_paths,"new_paths":new_paths,"sidebar_backup":sidebar_backup,"sidebar_file":sidebar_file}),
     )?;
-    progress("Applying verified chats");
     let mut changed_raw = Vec::new();
     let mut changed_db = Vec::new();
     let mut changed_sidebar = false;
@@ -2077,12 +2334,314 @@ fn apply_checked(
         options,
         fetch,
         progress,
+        &is_open,
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Requires an isolated Codex backup fixture and a connected test drive"]
+    fn native_external_drive_preserves_existing_chats_and_imports_missing_chats() -> Result<()> {
+        let source = PathBuf::from(
+            std::env::var_os("BETWEEN_RESTORE_SOURCE").context("Set the source fixture")?,
+        );
+        let drive = PathBuf::from(
+            std::env::var_os("BTWN_PORTABLE_TEST_ROOT").context("Set the test drive root")?,
+        );
+        let usb = tempfile::Builder::new()
+            .prefix("btwn-native-drive-")
+            .tempdir_in(drive)?;
+        let work = tempfile::tempdir()?;
+        let home = work.path().join("receiver");
+        let stage = work.path().join("export");
+        let base = work.path().join("btwn");
+        let tag = "20260101-120000-abcde123";
+        let root = stage.join("Snapshots").join(tag);
+        let sender = root.join("VerifiedChatData");
+        let raw = raw_files(&source)?;
+        let registered = codex::threads(&codex::ro(&source.join(codex::DATABASES[0]))?)?;
+        let chosen = registered
+            .iter()
+            .filter_map(|(id, _, _)| {
+                let mut owners = raw.iter().filter(|record| &record.owner == id);
+                let record = owners.next()?;
+                (owners.next().is_none()
+                    && record.parent.is_none()
+                    && &record.physical == id
+                    && raw.iter().all(|row| row.parent.as_ref() != Some(id))
+                    && record.path.metadata().ok()?.len() < 8 * 1024 * 1024)
+                    .then_some(record.clone())
+            })
+            .take(4)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            chosen.len(),
+            4,
+            "Need four independent chats in the fixture"
+        );
+        let sender_raw = &chosen[..3];
+        let receiver_raw = vec![chosen[0].clone(), chosen[3].clone()];
+        for (destination, selected) in [(&sender, sender_raw), (&home, receiver_raw.as_slice())] {
+            profile(&source, selected, destination)?;
+            let db = codex::connect(&destination.join(codex::DATABASES[0]))?;
+            for (id, _, _) in codex::threads(&db)? {
+                if !selected.iter().any(|row| row.owner == id) {
+                    db.execute("DELETE FROM threads WHERE id=?", [&id])?;
+                }
+            }
+            drop(db);
+        }
+        let app = codex::App::locate()?;
+        let noop = |_: &str| Ok(());
+        let expected_sender = codex::read_profiles(&app, &sender, None, noop)?;
+        let expected_receiver = codex::read_profiles(&app, &home, None, noop)?;
+        assert_eq!(expected_sender.len(), 3);
+        assert_eq!(expected_receiver.len(), 2);
+        let attachment = b"portable attachment verification";
+        let object_name = "sample.txt";
+        let attachment_path = root.join("AssetObjects").join(object_name);
+        mkdir_parent(&attachment_path)?;
+        fs::write(&attachment_path, attachment)?;
+        let digest = checksum(attachment);
+        write(
+            &root.join("ASSETS.json"),
+            &vec![Asset {
+                original: "C:\\BTWN-test-source\\sample.txt".into(),
+                object: Some(object_name.into()),
+                sha256: Some(digest.clone()),
+            }],
+        )?;
+        write(&root.join("PROJECTS.json"), &Projects::default())?;
+        write(&root.join("HISTORY.json"), &expected_sender)?;
+        write(
+            &root.join(sidebar::MANIFEST),
+            &sidebar::export(Some(&sender), &sender.join(codex::DATABASES[0]))?,
+        )?;
+        checkpoint(&sender)?;
+        let mut files = vec![];
+        for name in [
+            "ASSETS.json",
+            "PROJECTS.json",
+            "HISTORY.json",
+            sidebar::MANIFEST,
+        ] {
+            files.push(entry(&root, &root.join(name))?);
+        }
+        files.push(entry(&root, &attachment_path)?);
+        for name in codex::DATABASES {
+            files.push(entry(&root, &sender.join(name))?);
+        }
+        for row in sender_raw {
+            files.push(entry(&root, &sender.join(&row.relative))?);
+        }
+        let manifest = Index {
+            snapshot: tag.into(),
+            source: crate::lan::PC.into(),
+            app_version: app.version.clone(),
+            files,
+            chats: expected_sender.len(),
+            project_files: 0,
+        };
+        write(&root.join("TRANSFER.json"), &manifest)?;
+        let mut rows = manifest
+            .files
+            .iter()
+            .map(|row| Entry {
+                path: format!("Snapshots/{tag}/{}", row.path),
+                ..row.clone()
+            })
+            .collect::<Vec<_>>();
+        rows.push(entry(&stage, &root.join("TRANSFER.json"))?);
+        let offer = Offer {
+            snapshot: tag.into(),
+            source: crate::lan::PC.into(),
+            files: rows,
+        };
+        offer.validate(crate::lan::PC)?;
+        let download =
+            crate::portable::test_drive_roundtrip(usb.path(), &stage, &home, &base, offer)?;
+        let projects = work.path().join("projects");
+        let summary = apply_checked(
+            &download,
+            &home,
+            &base,
+            crate::lan::PC,
+            RestoreOptions {
+                match_sender: false,
+                projects_folder: Some(&projects),
+                original_chat: None,
+            },
+            &|path, row| {
+                ensure!(
+                    row.is_none() && path.is_file(),
+                    "A portable attachment was not staged"
+                );
+                Ok(())
+            },
+            &noop,
+            || Ok(false),
+        )?;
+        let mut expected = expected_receiver;
+        expected.extend(expected_sender);
+        assert_eq!(codex::read_profiles(&app, &home, None, noop)?, expected);
+        assert_eq!(
+            fs::read(
+                base.join("Received/Attachments")
+                    .join(digest)
+                    .join(object_name)
+            )?,
+            attachment
+        );
+        let outcome = outcome(&download, &home, &base, tag)?;
+        assert_eq!(outcome.chat_conflicts, 0);
+        assert!(outcome.sidebar_verified);
+        eprintln!(
+            "Verified {} chat histories and the attachment through the USB drive. {summary}",
+            expected.len()
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requires two isolated native profile fixtures"]
+    fn native_update_keeps_the_original_chat_id_and_verified_receiver_backup() -> Result<()> {
+        let fixture =
+            PathBuf::from(std::env::var_os("BTWN_ORIGINAL_CHAT_FIXTURE").context("Set fixture")?);
+        let home = fixture.join("profile");
+        let download = fixture.join("download");
+        let backups = fixture.join("recovery");
+        let id = fs::read_to_string(fixture.join("chat-id.txt"))?;
+        let id = id.trim();
+        let ptr: Pointer = read(&download.join("CURRENT.json"))?;
+        let root = scoped(&download.join("Snapshots"), &ptr.snapshot)?;
+        let app = codex::App::locate()?;
+        let charts = Some(HashSet::from([id.to_owned()]));
+        let noop = |_: &str| Ok(());
+        let before = codex::read_profiles(&app, &home, charts.as_ref(), &noop)?;
+        let incoming: BTreeMap<String, Vec<String>> = read(&root.join("HISTORY.json"))?;
+        assert_ne!(before.get(id), incoming.get(id));
+        let summary = apply_checked(
+            &download,
+            &home,
+            &backups,
+            crate::lan::PC,
+            RestoreOptions {
+                match_sender: true,
+                projects_folder: None,
+                original_chat: Some(id),
+            },
+            &|_, _| anyhow::bail!("No file transfers expected"),
+            &noop,
+            || Ok(false),
+        )?;
+        let after = codex::read_profiles(&app, &home, charts.as_ref(), &noop)?;
+        assert_eq!(after.get(id), incoming.get(id));
+        let receipt: Value = read(
+            &backups
+                .join("Received")
+                .join(&ptr.snapshot)
+                .join("DONE.json"),
+        )?;
+        let saved = Path::new(
+            receipt["backup"]
+                .as_str()
+                .context("Missing recovery profile")?,
+        )
+        .join("original");
+        assert_eq!(
+            codex::read_profiles(&app, &saved, charts.as_ref(), &noop)?,
+            before
+        );
+        eprintln!("{summary}");
+        Ok(())
+    }
+
+    #[test]
+    fn reconnects_only_missing_received_images_and_preserves_message_text() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let missing = windows_path(&home.path().join("missing.png"));
+        let local = home.path().join("local.png");
+        let received = home.path().join("received.png");
+        fs::write(&local, b"local image")?;
+        fs::write(&received, b"received image")?;
+        let local = windows_path(&local);
+        let received = windows_path(&received);
+        let original = json!({
+            "type": "userMessage",
+            "content": [
+                {"type": "text", "text": "Existing message"},
+                {"type": "localImage", "path": missing},
+                {"type": "localImage", "path": local},
+            ]
+        });
+        let db = codex::connect(&home.path().join(codex::DATABASES[1]))?;
+        db.execute_batch(
+            "CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT,
+             item_type TEXT, item_json TEXT, PRIMARY KEY(thread_id, turn_id, item_id));",
+        )?;
+        db.execute(
+            "INSERT INTO thread_items VALUES ('thread','turn','item','userMessage',?)",
+            [serde_json::to_string(&original)?],
+        )?;
+        let paths = HashMap::from([
+            (codex::logical_path(&missing), received.clone()),
+            (codex::logical_path(&local), received.clone()),
+        ]);
+        assert!(reconnect_local_images(home.path(), &paths, &|| Ok(true)).is_err());
+        assert_eq!(
+            reconnect_local_images(home.path(), &paths, &|| Ok(false))?,
+            1
+        );
+        assert_eq!(
+            reconnect_local_images(home.path(), &paths, &|| Ok(false))?,
+            0
+        );
+        let stored: String =
+            db.query_row("SELECT item_json FROM thread_items", [], |r| r.get(0))?;
+        let mut expected = original;
+        expected["content"][1]["path"] = json!(received);
+        assert_eq!(serde_json::from_str::<Value>(&stored)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn auto_destination_uses_registered_folders_and_detects_new_project_parent() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let profile = fixture.path().join("profile/.codex");
+        let primary = fixture.path().join("other-drive/Projects");
+        let separate = fixture.path().join("system-drive");
+        let alpha = primary.join("alpha");
+        let beta = primary.join("beta");
+        let existing = separate.join("existing");
+        for path in [&profile, &alpha, &beta, &existing] {
+            fs::create_dir_all(path)?;
+        }
+        let db = codex::connect(&profile.join(codex::DATABASES[0]))?;
+        db.execute_batch(
+            "CREATE TABLE project_roots(project_id TEXT, position INTEGER, path TEXT);",
+        )?;
+        for (id, path) in [
+            ("1", &alpha),
+            ("2", &beta),
+            ("3", &existing),
+            ("4", &existing),
+        ] {
+            db.execute(
+                "INSERT INTO project_roots VALUES (?,0,?)",
+                params![id, windows_path(path)],
+            )?;
+        }
+        let auto = ProjectFolders::for_profile(&profile, None)?;
+        assert_eq!(auto.folder("new")?, primary.canonicalize()?.join("new"));
+        assert_eq!(auto.folder("EXISTING")?, existing.canonicalize()?);
+        let manual = ProjectFolders::for_profile(&profile, Some(&separate))?;
+        assert_eq!(manual.folder("new")?, separate.join("new"));
+        assert_eq!(manual.folder("alpha")?, alpha.canonicalize()?);
+        Ok(())
+    }
 
     #[test]
     fn publishing_reuses_verified_objects_and_preserves_old_versions() -> Result<()> {
@@ -2214,7 +2773,7 @@ mod tests {
                 &folders,
                 &received,
                 &|_, _| Ok(()),
-                &|_| {}
+                &|_| Ok(())
             )?,
             (1, 1)
         );
@@ -2237,7 +2796,7 @@ mod tests {
                 &folders,
                 &received,
                 &|_, _| anyhow::bail!("Unchanged files should not download the archive"),
-                &|_| {}
+                &|_| Ok(())
             )?,
             (0, 0)
         );
@@ -2262,13 +2821,15 @@ mod tests {
             ("inserted".into(), tokens(&["a", "b", "c"])),
             ("new".into(), tokens(&["new"])),
         ]);
-        let (changes, review) = chat_changes(&incoming, &local, &[], &[], &HashSet::new(), false);
+        let (changes, review) =
+            chat_changes(&incoming, &local, &[], &[], &HashSet::new(), false, None);
         assert_eq!(
             changes,
             HashSet::from(["append".into(), "inserted".into(), "new".into()])
         );
         assert_eq!(review, HashSet::from(["different".into()]));
-        let (changes, review) = chat_changes(&incoming, &local, &[], &[], &HashSet::new(), true);
+        let (changes, review) =
+            chat_changes(&incoming, &local, &[], &[], &HashSet::new(), true, None);
         assert_eq!(
             changes,
             HashSet::from([
@@ -2279,6 +2840,17 @@ mod tests {
                 "different".into()
             ])
         );
+        assert!(review.is_empty());
+        let (changes, review) = chat_changes(
+            &incoming,
+            &local,
+            &[],
+            &[],
+            &HashSet::new(),
+            true,
+            Some("different"),
+        );
+        assert_eq!(changes, HashSet::from(["different".into()]));
         assert!(review.is_empty());
     }
 
@@ -2301,7 +2873,15 @@ mod tests {
         };
         let shared = fork("shared");
         let raw = std::slice::from_ref(&shared);
-        let (selected, review) = chat_changes(&source, &local, raw, raw, &HashSet::new(), true);
+        let (selected, review) = chat_changes(
+            &source,
+            &local,
+            raw,
+            raw,
+            &HashSet::new(),
+            true,
+            Some("parent"),
+        );
         assert_eq!(selected, HashSet::from(["parent".into(), "shared".into()]));
         assert!(review.is_empty());
         local.insert("only-here".into(), vec![]);
@@ -2312,6 +2892,7 @@ mod tests {
             &[shared.clone(), fork("only-here")],
             &HashSet::new(),
             true,
+            Some("parent"),
         );
         assert!(selected.is_empty());
         assert_eq!(review, HashSet::from(["parent".into(), "shared".into()]));
@@ -2366,7 +2947,7 @@ mod tests {
             &folders,
             &received,
             &fetch,
-            &|_| {},
+            &|_| Ok(()),
         )?;
         add_project_files(
             work.path(),
@@ -2375,7 +2956,7 @@ mod tests {
             &folders,
             &received,
             &fetch,
-            &|_| {},
+            &|_| Ok(()),
         )?;
         assert_eq!(requests.into_inner().unwrap(), [rows[1].0]);
         assert_eq!(existing.metadata()?.modified()?, original);
@@ -2417,7 +2998,10 @@ mod tests {
             }}),
         )?;
         let app = codex::App::locate()?;
-        let progress = |text: &str| eprintln!("{text}");
+        let progress = |text: &str| {
+            eprintln!("{text}");
+            Ok(())
+        };
         let incoming_db = codex::connect(&incoming.join(codex::DATABASES[0]))?;
         let mut foreign = Vec::new();
         for (id, _, _) in codex::threads(&incoming_db)? {
@@ -2505,6 +3089,7 @@ mod tests {
         let options = RestoreOptions {
             match_sender: true,
             projects_folder: Some(&projects_folder),
+            original_chat: None,
         };
         let early = apply_checked(
             &download,

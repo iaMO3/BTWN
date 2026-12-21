@@ -103,6 +103,8 @@ enum Symbol {
     Pause,
     Sync,
     Tick,
+    Drive,
+    Wifi,
 }
 
 fn symbol(painter: &egui::Painter, center: Pos2, size: f32, color: Color32, icon: Symbol) {
@@ -187,12 +189,40 @@ fn symbol(painter: &egui::Painter, center: Pos2, size: f32, color: Color32, icon
             }
         }
         Symbol::Tick => path(&[(-0.36, -0.02), (-0.12, 0.23), (0.37, -0.24)]),
+        Symbol::Drive => {
+            painter.rect_stroke(
+                Rect::from_center_size(center, vec2(size * 0.83, size * 0.67)),
+                3,
+                stroke,
+                StrokeKind::Inside,
+            );
+            line((-0.31, 0.1), (0.31, 0.1));
+            painter.circle_filled(point(0.22, 0.23), size * 0.045, color);
+        }
+        Symbol::Wifi => {
+            for radius in [0.24, 0.43, 0.62] {
+                let points = (0..=18)
+                    .map(|i| {
+                        let angle = -2.34 + i as f32 * 1.54 / 18.0;
+                        point(0.0, 0.30) + Vec2::angled(angle) * size * radius
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(points, stroke));
+            }
+            painter.circle_filled(point(0.0, 0.30), size * 0.065, color);
+        }
     }
 }
 
 fn icon(ui: &mut egui::Ui, size: f32, color: Color32, shape: Symbol) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     symbol(ui.painter(), rect.center(), size, color, shape);
+}
+
+fn secondary_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).size(14.0))
+        .min_size(vec2(108.0, 30.0))
+        .corner_radius(9)
 }
 
 fn theme_button(
@@ -247,6 +277,86 @@ fn header(app: &mut Between, ui: &mut egui::Ui, p: &Palette, dark: bool) {
                 app.save();
             }
         });
+    });
+}
+
+fn transfer_method(app: &mut Between, ui: &mut egui::Ui, p: &Palette, compact: bool) {
+    let enabled = app.worker.is_none() && app.portable_worker.is_none() && app.command.is_none();
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rail, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), if compact { 34.0 } else { 44.0 }),
+            Sense::hover(),
+        );
+        ui.painter().rect_filled(rail, 12, p.tint);
+        let inner = rail.shrink(3.0);
+        let half = inner.width() * 0.5;
+        let cell = |index: f32| {
+            Rect::from_min_size(
+                inner.min + vec2(index * half, 0.0),
+                vec2(half, inner.height()),
+            )
+        };
+        let options = [
+            (false, "Network", Symbol::Wifi),
+            (true, "External drive", Symbol::Drive),
+        ];
+        let responses = options.map(|(portable, label, shape)| {
+            let response = ui.interact(
+                cell(if portable { 1.0 } else { 0.0 }),
+                ui.make_persistent_id(("transfer-method", portable)),
+                Sense::click(),
+            );
+            if response.clicked() {
+                app.portable_mode = portable;
+            }
+            (response, portable, label, shape)
+        });
+        let target = if app.portable_mode { 1.0 } else { 0.0 };
+        let position = if p.motion {
+            ui.ctx()
+                .animate_value_with_time(ui.id().with("method-position"), target, 0.16)
+        } else {
+            target
+        };
+        ui.painter()
+            .rect_filled(cell(position), 9, if enabled { BLUE } else { p.card });
+        for (response, portable, label, shape) in responses {
+            let active = app.portable_mode == portable;
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, active, label)
+            });
+            if enabled && !active && response.hovered() {
+                ui.painter().rect_filled(response.rect, 9, p.card);
+            }
+            let color = if active && enabled {
+                Color32::WHITE
+            } else if enabled {
+                p.text
+            } else {
+                p.muted
+            };
+            let galley = ui.painter().layout_no_wrap(
+                label.into(),
+                egui::FontId::proportional(if compact { 13.0 } else { 15.5 }),
+                color,
+            );
+            let left = response.rect.center().x - (galley.size().x + 24.0) * 0.5;
+            symbol(
+                ui.painter(),
+                pos2(left + 8.0, response.rect.center().y),
+                17.0,
+                color,
+                shape,
+            );
+            ui.painter().galley(
+                pos2(
+                    left + 24.0,
+                    response.rect.center().y - galley.size().y * 0.5,
+                ),
+                galley,
+                color,
+            );
+        }
     });
 }
 
@@ -537,7 +647,11 @@ fn settings_window(app: &mut Between, context: &egui::Context, p: &Palette, view
                 });
             });
             ui.add_space(2.0);
+            let previous_tab = app.settings_tab;
             settings_tabs(ui, p, &mut app.settings_tab);
+            if previous_tab != app.settings_tab && app.settings_tab == SettingsTab::Transfers {
+                app.detect_project_folder();
+            }
             ui.add_space(3.0);
             egui::ScrollArea::vertical()
                 .id_salt(("settings-content", app.settings_tab as u8))
@@ -578,7 +692,7 @@ fn settings_window(app: &mut Between, context: &egui::Context, p: &Palette, view
                         }
                         ui.close();
                     }
-                    if changed && ui.button("Cancel").clicked() {
+                    if changed && ui.add(secondary_button("Cancel")).clicked() {
                         ui.close();
                     }
                 },
@@ -687,20 +801,26 @@ fn appearance_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette) {
 fn transfer_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
     if view.paired
         && !view.laptop
-        && ui.button("Export pairing file").clicked()
+        && ui.add(secondary_button("Export pairing file")).clicked()
         && let Err(error) = app.export_pair()
     {
         app.error = true;
         app.status = format!("{error:#}");
     }
     ui.label(RichText::new("Receive project files").strong());
-    let destination = app.settings.projects_folder.clone().or_else(|| {
-        crate::codex::home()
-            .ok()
-            .and_then(|home| crate::backup::project_destination(&home).ok())
-    });
-    if let Some(path) = destination {
-        let label = crate::storage::windows_path(&path);
+    let automatic = app.settings.projects_folder.is_none();
+    let destination = app
+        .settings
+        .projects_folder
+        .clone()
+        .or_else(|| app.detected_projects_folder.clone());
+    if let Some(path) = &destination {
+        let path = crate::storage::windows_path(path);
+        let label = if automatic {
+            format!("Auto · {path}")
+        } else {
+            path
+        };
         egui::Frame::new()
             .fill(p.panel)
             .corner_radius(10)
@@ -712,9 +832,13 @@ fn transfer_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &V
             });
     }
     ui.label(
-        RichText::new("BTWN saves newly received projects here.")
-            .size(12.5)
-            .color(p.muted),
+        RichText::new(if automatic {
+            "BTWN uses registered Codex folders across drives. New projects go in the folder above."
+        } else {
+            "Existing projects use their registered folders. New projects go in the folder above."
+        })
+        .size(12.5)
+        .color(p.muted),
     );
     ui.add_enabled_ui(
         !view.busy
@@ -723,10 +847,10 @@ fn transfer_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &V
                 .is_some_and(|state| matches!(state.phase, Phase::Applying | Phase::Receiving)),
         |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Choose folder").clicked() {
+                if ui.add(secondary_button("Choose folder")).clicked() {
                     let mut dialog =
                         rfd::FileDialog::new().set_title("Choose where to save new projects");
-                    if let Some(path) = &app.settings.projects_folder {
+                    if let Some(path) = &destination {
                         dialog = dialog.set_directory(path);
                     }
                     if let Some(path) = dialog.pick_folder() {
@@ -737,11 +861,12 @@ fn transfer_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &V
                 if ui
                     .add_enabled(
                         app.settings.projects_folder.is_some(),
-                        egui::Button::new("Use default"),
+                        secondary_button("Use automatic"),
                     )
                     .clicked()
                 {
                     app.settings.projects_folder = None;
+                    app.detect_project_folder();
                     app.save();
                 }
             });
@@ -750,7 +875,7 @@ fn transfer_settings(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &V
     if let Ok(paths) = &app.paths {
         let received = paths.home.join("Received");
         if ui
-            .add_enabled(received.is_dir(), egui::Button::new("Open received files"))
+            .add_enabled(received.is_dir(), secondary_button("Open received files"))
             .clicked()
         {
             if let Err(error) = std::process::Command::new("explorer.exe")
@@ -957,7 +1082,14 @@ fn connection(app: &Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
         Color32::from_rgb(204, 215, 232)
     };
     let compact = ui.available_width() < 365.0 || ui.ctx().content_rect().height() < 500.0;
-    let height = if compact { 153.0 } else { 181.0 };
+    let tiny = ui.ctx().content_rect().height() < 380.0;
+    let height = if tiny {
+        117.0
+    } else if compact {
+        153.0
+    } else {
+        181.0
+    };
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let paint = ui.painter();
@@ -1010,7 +1142,14 @@ fn connection(app: &Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
     );
     let center = pos2(
         rect.center().x,
-        rect.top() + if compact { 77.0 } else { 92.0 },
+        rect.top()
+            + if tiny {
+                57.0
+            } else if compact {
+                77.0
+            } else {
+                92.0
+            },
     );
     let gap = (rect.width() * 0.25).min(145.0);
     let scale = (rect.width() / 425.0).clamp(0.65, if compact { 0.82 } else { 1.05 });
@@ -1076,13 +1215,16 @@ fn connection(app: &Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
         job.wrap.max_rows = 1;
         let text = ui.fonts_mut(|f| f.layout_job(job));
         paint.galley(
-            pos2(x - text.size().x / 2.0, rect.bottom() - 49.0),
+            pos2(
+                x - text.size().x / 2.0,
+                rect.bottom() - if tiny { 38.0 } else { 49.0 },
+            ),
             text,
             p.text,
         );
         let role = if here { "This PC" } else { "Paired PC" };
         paint.text(
-            pos2(x, rect.bottom() - 26.0),
+            pos2(x, rect.bottom() - if tiny { 18.0 } else { 26.0 }),
             egui::Align2::CENTER_TOP,
             role,
             egui::FontId::proportional(12.0),
@@ -1349,8 +1491,12 @@ fn status(app: &Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
             ui.add(egui::Label::new(RichText::new(title).size(16.0).strong()).wrap());
         });
         ui.add_space(3.0);
-        let instruction = if paused {
-            "Sync is paused on both computers."
+        let instruction = if paused && app.error {
+            &app.status
+        } else if paused && !app.delivery.peer_found {
+            "The paired PC is offline. Resume will continue when it reconnects, or you can stop this sync."
+        } else if paused {
+            "Sync is paused. Resume to continue, or stop to start over."
         } else if completion.as_ref().is_some_and(|(_, color)| *color == BLUE) {
             "Waiting for the other direction to finish."
         } else if completion.is_some() && !failed {
@@ -1427,7 +1573,10 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
         }
         let result = if primary(ui, p, "Create pairing file", Symbol::Right) {
             app.export_pair()
-        } else if ui.button("Open pairing file").clicked() {
+        } else if ui
+            .add(secondary_button("Open pairing file").min_size(vec2(ui.available_width(), 36.0)))
+            .clicked()
+        {
             app.pair()
         } else {
             Ok(())
@@ -1441,6 +1590,8 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
     let paused = app.pause.active();
     let transferring = transfer_active(view);
     let available = app.command.is_none() && app.link_error.is_none() && app.delivery.peer_found;
+    // The host owns the job and can change it even when the other PC goes offline.
+    let can_control = app.command.is_none() && (!view.laptop || available);
     let start_ready = !paused && !view.busy && !transferring;
     let can_pause = app.delivery.control.mode.is_some()
         && (paused
@@ -1451,7 +1602,7 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
                 .shown
                 .is_some_and(|s| matches!(s.phase, Phase::Ready | Phase::Waiting)));
     if can_pause && !start_ready {
-        ui.add_enabled_ui(available, |ui| {
+        ui.add_enabled_ui(can_control, |ui| {
             let (label, icon) = if paused {
                 ("Resume sync", Symbol::Right)
             } else {
@@ -1476,7 +1627,7 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
         if can_pause {
             ui.vertical_centered(|ui| {
                 if ui
-                    .add_enabled(available, egui::Button::new("Pause sync"))
+                    .add_enabled(available, secondary_button("Pause sync"))
                     .clicked()
                 {
                     app.set_control(ui.ctx(), Command::SetPaused(true));
@@ -1484,14 +1635,35 @@ fn sync_action(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_
             });
         }
     }
+    if app.delivery.control.mode.is_some() && (can_pause || !app.delivery.peer_found) {
+        ui.vertical_centered(|ui| {
+            if ui
+                .add_enabled(can_control, secondary_button("Stop sync"))
+                .clicked()
+            {
+                app.set_control(ui.ctx(), Command::Stop);
+            }
+        });
+    }
 }
 
 fn dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>, dark: bool) {
     let wide = ui.available_width() >= 760.0;
-    let short = ui.available_height() < 540.0;
+    let short = ui.available_height() < 645.0;
     ui.spacing_mut().item_spacing = vec2(7.0, 6.0);
     header(app, ui, p, dark);
-    ui.add_space(if short { 6.0 } else { 16.0 });
+    ui.add_space(if short { 3.0 } else { 10.0 });
+    let tiny = ui.ctx().content_rect().height() < 380.0;
+    transfer_method(app, ui, p, tiny);
+    ui.add_space(if short { 4.0 } else { 12.0 });
+    if app.portable_mode {
+        egui::ScrollArea::vertical()
+            .id_salt("portable-drive-body")
+            .show(ui, |ui| {
+                portable_dashboard(app, ui, p, view);
+            });
+        return;
+    }
     let dock_action = short && !wide && (view.paired || app.paths.is_ok());
     if dock_action {
         egui::TopBottomPanel::bottom("compact-sync-action")
@@ -1535,6 +1707,84 @@ fn dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>,
                 }
             }
         });
+}
+
+fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
+    let busy = app.portable_worker.is_some();
+    card(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new("Take your chats with you").size(20.0).strong());
+        ui.label(RichText::new("Export chats, attachments and your project sidebar to a USB drive. Import on another PC when Codex is closed.").color(p.muted));
+        ui.add_space(8.0);
+        if let Some(pending) = &app.portable_pending {
+            ui.horizontal(|ui| {
+                dot(ui, GREEN);
+                ui.label(RichText::new(format!("{} · {}", pending.name(), pending.drive.display())).strong());
+            });
+        } else {
+            ui.label(RichText::new("Plug in a drive containing a BTWN transfer.").color(p.muted));
+        }
+        ui.add_space(5.0);
+        ui.label(RichText::new("Drive files are readable by anyone with access to the drive.").size(12.5).color(p.muted));
+    });
+    ui.add_space(10.0);
+    card(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let review = app
+            .portable_status
+            .starts_with("Import finished with items to review");
+        let color = if app.portable_error || review {
+            p.warning
+        } else if busy {
+            BLUE
+        } else {
+            GREEN
+        };
+        ui.horizontal(|ui| {
+            dot(ui, color);
+            ui.label(
+                RichText::new(if app.portable_error {
+                    "Transfer needs attention"
+                } else if busy {
+                    "Drive transfer in progress"
+                } else if review {
+                    "Import finished with items to review"
+                } else if app
+                    .portable_status
+                    .starts_with("Chats imported and verified")
+                {
+                    "Import complete"
+                } else if app.portable_status.starts_with("Chats saved to") {
+                    "Export complete"
+                } else {
+                    "External drive"
+                })
+                .strong(),
+            );
+        });
+        ui.label(RichText::new(&app.portable_status).color(p.muted));
+        if let Some(state) = &app.portable_progress {
+            ui.add_space(6.0);
+            progress(ui, p, state, false);
+        }
+    });
+    ui.add_space(10.0);
+    ui.add_enabled_ui(
+        !busy && !view.busy && app.command.is_none() && app.paths.is_ok(),
+        |ui| {
+            if app.portable_pending.is_some() {
+                if primary(ui, p, "Import chats from drive", Symbol::Right) {
+                    app.start_portable(ui.ctx(), false);
+                }
+                ui.add_space(4.0);
+            }
+            ui.add_enabled_ui(app.portable_pending.is_none(), |ui| {
+                if primary(ui, p, "Export chats to drive", Symbol::Drive) {
+                    app.start_portable(ui.ctx(), true);
+                }
+            });
+        },
+    );
 }
 
 pub fn draw(app: &mut Between, context: &egui::Context, _frame: &eframe::Frame, view: View<'_>) {
@@ -1624,6 +1874,59 @@ pub fn window_icon() -> egui::IconData {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn transfer_method_can_switch_in_both_directions() {
+        let mut app = Between::from_paths(Err(anyhow::anyhow!("Offline UI fixture")));
+        let context = egui::Context::default();
+        let mut palette = Palette::new(true);
+        palette.motion = false;
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(548.0, 640.0));
+        let frame = |app: &mut Between, events| {
+            context.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| transfer_method(app, ui, &palette, false));
+                },
+            )
+        };
+        for (label, expected) in [("External drive", true), ("Network", false)] {
+            let output = frame(&mut app, vec![]);
+            let center = output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape
+                        && text.galley.job.text == label
+                    {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    } else {
+                        None
+                    }
+                })
+                .expect("Visible transfer method");
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.portable_mode, expected);
+        }
+    }
 
     #[test]
     fn controls_fit_after_resizing_the_dashboard_and_settings() {
@@ -1716,6 +2019,8 @@ mod layout_tests {
                 if app.settings_open {
                     label("Done");
                 } else {
+                    label("Network");
+                    label("External drive");
                     let devices = label("Your devices");
                     label("PC 1");
                     label("PC 2");

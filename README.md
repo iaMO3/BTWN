@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-**Sync local Codex projects between two Windows PCs.** Send your saved chats, working files, and sidebar layout over Wi-Fi or wired LAN. Once BTWN confirms the transfer, you can keep working with the other PC offline.
+**Sync local Codex projects between two Windows PCs.** Send saved chats, working files, and sidebar layout over Wi-Fi or wired LAN. Carry saved chats, attachments, and sidebar layout between locations on an external drive, even when the PCs are offline.
 
 <p align="center">
   <a href="https://github.com/iaMO3/BTWN/releases/latest"><img src="assets/download-windows.svg" width="246" alt="Download BTWN for Windows x64"></a>
@@ -36,12 +36,21 @@ The dashboard and settings previews use example device names. Select either imag
 
 | Feature | What you get on the receiving PC |
 | --- | --- |
-| **Local project files** | With **Include project files** on, BTWN scans registered local project folders, skips identical files, and copies missing files. An existing project uses its local folder. You can choose where new projects go. |
+| **Local project files** | With **Include project files** on, BTWN scans registered local project folders, skips identical files, and copies missing files. Existing projects use their registered folders across drives. BTWN detects a home for new projects from your existing folders, and you can choose a different destination in Settings. |
 | **Saved conversations** | New chats and later turns travel with local Codex history, including saved active and archived sessions. Receiver-only chats are preserved. BTWN checks related and forked histories before changing a shared conversation. |
 | **Project sidebar** | Project names, icons, colors, order, chat groups, and expanded or collapsed projects. BTWN also carries supported sidebar preferences such as width, sorting, and how recents are displayed. Receiver-only projects are retained. |
-| **Attachments and linked outputs** | BTWN collects eligible local files it can still find in saved messages, including images and documents. Recovered copies are accessible under **Received → Attachments**. An older message can still link to its original PC path. |
+| **Attachments and linked outputs** | BTWN collects eligible local files it can still find in saved messages, including images and documents. Recovered copies are accessible under **Received → Attachments**. BTWN reconnects inline chat images to their verified local copies when the original paths are unavailable. Other links may still point to the original location. |
 
 Project scans skip linked folders and common generated or private files, including `.git`, `node_modules`, build caches, `.env`, key files, and local database files. Leaving **Include project files** off lets you transfer chat history, available attachments, and the sidebar without copying the project folders.
+
+## Transfer chats offline with an external drive
+
+1. Install BTWN 1.1.7 or later on both PCs and initialize Codex on each. Fully quit Codex on the sending PC.
+2. Plug in a USB hard drive or flash drive. Open **External drive**, click **Export chats to drive**, and select the drive's root (for example `E:\`). Wait for BTWN to confirm the export, then safely eject the drive.
+3. Plug the drive into the receiving PC and open BTWN. It detects the completed transfer automatically and imports it as soon as Codex is fully closed. No network or pairing file is needed.
+4. Open Codex after BTWN confirms the import. If histories differ, the incoming versions remain available for review in **Settings → Transfers → Open received files**.
+
+Each drive transfer includes local chats, available attachments and project sidebar metadata. Whole project working folders are available through Wi-Fi sync. BTWN verifies checksums, reuses matching content on the drive and prevents repeat imports of the same transfer. The `BTWN-Transfer` folder contains private chat data in readable form. Keep the drive secure.
 
 ## Sync controls
 
@@ -51,7 +60,11 @@ Project scans skip linked folders and common generated or private files, includi
 | **Receive** | The paired PC has the work you want on this one. |
 | **Automatic** | You work on both PCs. BTWN checks both directions about every two minutes while it is open and the PCs can reach each other. Divergent chat histories are kept for review. |
 
-**Watch or pause from either PC.** The dashboard shows the paired device names, connection state, and transfer direction. Both PCs use the receiver's reported progress. When a stage has a known total, both show its percentage. **Pause sync** pauses the pair. **Resume sync** continues the selected mode.
+**Watch or pause from either PC.** The dashboard shows the paired device names, connection state, and transfer direction. Both PCs use the receiver's progress. **Resume sync** continues a paused job. **Stop sync** ends a job so you can restart. The hosting PC can resume or stop while the other PC is offline.
+
+Install 1.1.4 or later on both PCs for one-way sync. BTWN adds missing chats and updates a shared chat when the incoming history contains the messages you already have. When both copies have different messages, BTWN preserves the local chat and saves the incoming version for review.
+
+BTWN 1.1.6 can resolve a reviewed desktop-to-laptop chat explicitly using `BTWN.exe --update-original-chat <snapshot> <chat-id> <report-path>` on the receiving PC. This uses a completed desktop transfer and keeps a verified backup of the previous laptop profile. Fully quit Codex before running it.
 
 <p align="center">
   <picture>
