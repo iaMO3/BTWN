@@ -43,6 +43,15 @@ The dashboard and settings previews use example device names. Select either imag
 
 Project scans skip linked folders and common generated or private files, including `.git`, `node_modules`, build caches, `.env`, key files, and local database files. Leaving **Include project files** off lets you transfer chat history, available attachments, and the sidebar without copying the project folders.
 
+## Transfer chats offline with an external drive
+
+1. Install BTWN 1.1.7 or later on both PCs and initialize Codex on each. Fully quit Codex on the sending PC.
+2. Plug in a USB hard drive or flash drive. Open **External drive**, click **Export chats to drive**, and select the drive's root (for example `E:\`). Wait for BTWN to confirm the export, then safely eject the drive.
+3. Plug the drive into the receiving PC and open BTWN. It detects the completed transfer automatically and imports it as soon as Codex is fully closed. No network or pairing file is needed.
+4. Open Codex after BTWN confirms the import. If histories differ, the incoming versions remain available for review in **Settings → Transfers → Open received files**.
+
+Each drive transfer includes local chats, available attachments and project sidebar metadata. Whole project working folders are available through Wi-Fi sync. BTWN verifies checksums, reuses matching content on the drive and prevents repeat imports of the same transfer. The `BTWN-Transfer` folder contains private chat data in readable form. Keep the drive secure.
+
 ## Sync controls
 
 | Select on either PC | Use it when… |

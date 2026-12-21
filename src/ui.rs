@@ -103,6 +103,7 @@ enum Symbol {
     Pause,
     Sync,
     Tick,
+    Drive,
 }
 
 fn symbol(painter: &egui::Painter, center: Pos2, size: f32, color: Color32, icon: Symbol) {
@@ -187,6 +188,16 @@ fn symbol(painter: &egui::Painter, center: Pos2, size: f32, color: Color32, icon
             }
         }
         Symbol::Tick => path(&[(-0.36, -0.02), (-0.12, 0.23), (0.37, -0.24)]),
+        Symbol::Drive => {
+            painter.rect_stroke(
+                Rect::from_center_size(center, vec2(size * 0.83, size * 0.67)),
+                3,
+                stroke,
+                StrokeKind::Inside,
+            );
+            line((-0.31, 0.1), (0.31, 0.1));
+            painter.circle_filled(point(0.22, 0.23), size * 0.045, color);
+        }
     }
 }
 
@@ -217,6 +228,7 @@ fn theme_button(
 }
 
 fn header(app: &mut Between, ui: &mut egui::Ui, p: &Palette, dark: bool) {
+    let compact = ui.available_width() < 440.0;
     ui.horizontal(|ui| {
         let (tile, _) = ui.allocate_exact_size(Vec2::splat(33.0), Sense::hover());
         ui.painter().rect_filled(tile, 10, BLUE);
@@ -246,6 +258,34 @@ fn header(app: &mut Between, ui: &mut egui::Ui, p: &Palette, dark: bool) {
                 app.settings.theme = if dark { Theme::Light } else { Theme::Dark };
                 app.save();
             }
+            ui.add_enabled_ui(
+                app.worker.is_none() && app.portable_worker.is_none() && app.command.is_none(),
+                |ui| {
+                    let label = if app.portable_mode {
+                        "Wi-Fi sync"
+                    } else {
+                        "External drive"
+                    };
+                    let clicked = if compact {
+                        theme_button(
+                            ui,
+                            p,
+                            label,
+                            if app.portable_mode {
+                                Symbol::Sync
+                            } else {
+                                Symbol::Drive
+                            },
+                            app.portable_mode,
+                        )
+                    } else {
+                        ui.button(label).clicked()
+                    };
+                    if clicked {
+                        app.portable_mode = !app.portable_mode;
+                    }
+                },
+            );
         });
     });
 }
@@ -1523,6 +1563,14 @@ fn dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>,
     ui.spacing_mut().item_spacing = vec2(7.0, 6.0);
     header(app, ui, p, dark);
     ui.add_space(if short { 6.0 } else { 16.0 });
+    if app.portable_mode {
+        egui::ScrollArea::vertical()
+            .id_salt("portable-drive-body")
+            .show(ui, |ui| {
+                portable_dashboard(app, ui, p, view);
+            });
+        return;
+    }
     let dock_action = short && !wide && (view.paired || app.paths.is_ok());
     if dock_action {
         egui::TopBottomPanel::bottom("compact-sync-action")
@@ -1566,6 +1614,89 @@ fn dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>,
                 }
             }
         });
+}
+
+fn portable_dashboard(app: &mut Between, ui: &mut egui::Ui, p: &Palette, view: &View<'_>) {
+    let busy = app.portable_worker.is_some();
+    card(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new("Take your chats with you").size(20.0).strong());
+        ui.label(RichText::new("Export chats, attachments and your project sidebar to a USB drive. Import on another PC when Codex is closed.").color(p.muted));
+        ui.add_space(8.0);
+        if let Some(pending) = &app.portable_pending {
+            ui.horizontal(|ui| {
+                dot(ui, GREEN);
+                ui.label(RichText::new(format!("{} · {}", pending.name(), pending.drive.display())).strong());
+            });
+        } else {
+            ui.label(RichText::new("Plug in a drive containing a BTWN transfer.").color(p.muted));
+        }
+        ui.add_space(5.0);
+        ui.label(RichText::new("Drive files are readable by anyone with access to the drive.").size(12.5).color(p.muted));
+    });
+    ui.add_space(10.0);
+    card(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let review = app
+            .portable_status
+            .starts_with("Import finished with items to review");
+        let color = if app.portable_error || review {
+            p.warning
+        } else if busy {
+            BLUE
+        } else {
+            GREEN
+        };
+        ui.horizontal(|ui| {
+            dot(ui, color);
+            ui.label(
+                RichText::new(if app.portable_error {
+                    "Transfer needs attention"
+                } else if busy {
+                    "Drive transfer in progress"
+                } else if review {
+                    "Import finished with items to review"
+                } else if app
+                    .portable_status
+                    .starts_with("Chats imported and verified")
+                {
+                    "Import complete"
+                } else if app.portable_status.starts_with("Chats saved to") {
+                    "Export complete"
+                } else {
+                    "External drive"
+                })
+                .strong(),
+            );
+        });
+        ui.label(RichText::new(&app.portable_status).color(p.muted));
+        if let Some(state) = &app.portable_progress {
+            ui.add_space(6.0);
+            progress(ui, p, state, false);
+        }
+    });
+    ui.add_space(10.0);
+    ui.add_enabled_ui(
+        !busy && !view.busy && app.command.is_none() && app.paths.is_ok(),
+        |ui| {
+            if app.portable_pending.is_some() {
+                if primary(ui, p, "Import chats from drive", Symbol::Right) {
+                    app.start_portable(ui.ctx(), false);
+                }
+                ui.add_space(4.0);
+            }
+            if ui
+                .add_enabled(
+                    app.portable_pending.is_none(),
+                    egui::Button::new("Export chats to drive…")
+                        .min_size(vec2(ui.available_width(), 42.0)),
+                )
+                .clicked()
+            {
+                app.start_portable(ui.ctx(), true);
+            }
+        },
+    );
 }
 
 pub fn draw(app: &mut Between, context: &egui::Context, _frame: &eframe::Frame, view: View<'_>) {

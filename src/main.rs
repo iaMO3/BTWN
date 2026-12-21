@@ -7,6 +7,7 @@ mod control;
 mod discovery;
 mod lan;
 mod pairing;
+mod portable;
 mod sidebar;
 mod storage;
 mod ui;
@@ -551,6 +552,16 @@ struct Between {
     pause: Arc<Pause>,
     command: Option<Receiver<Result<Control>>>,
     sending_job: Option<u64>,
+    portable_mode: bool,
+    portable_worker: Option<Receiver<Message>>,
+    portable_scan: Option<Receiver<Result<Option<portable::Pending>>>>,
+    portable_next_scan: Instant,
+    portable_pending: Option<portable::Pending>,
+    portable_seen: Option<String>,
+    portable_attempted: Option<String>,
+    portable_progress: Option<Status>,
+    portable_status: String,
+    portable_error: bool,
 }
 
 impl Between {
@@ -616,6 +627,16 @@ impl Between {
             pause: Arc::new(Pause::default()),
             command: None,
             sending_job: None,
+            portable_mode: false,
+            portable_worker: None,
+            portable_scan: None,
+            portable_next_scan: Instant::now(),
+            portable_pending: None,
+            portable_seen: None,
+            portable_attempted: None,
+            portable_progress: None,
+            portable_status: "Connect a drive or export your chats to take them with you.".into(),
+            portable_error: false,
         };
         app.status = match &app.paths {
             Ok(_) if paired => "Ready to sync over Wi-Fi.".into(),
@@ -623,6 +644,147 @@ impl Between {
             Err(error) => error.to_string(),
         };
         app
+    }
+
+    fn start_portable(&mut self, context: &egui::Context, export: bool) {
+        if self.worker.is_some() || self.portable_worker.is_some() || self.command.is_some() {
+            return;
+        }
+        let Ok(paths) = self.paths.as_ref().cloned() else {
+            return;
+        };
+        let drive = if export {
+            let Some(drive) = rfd::FileDialog::new()
+                .set_title("Choose the external drive root")
+                .pick_folder()
+            else {
+                return;
+            };
+            Some(drive)
+        } else {
+            None
+        };
+        let pending = self.portable_pending.clone();
+        if !export && pending.is_none() {
+            return;
+        }
+        if !export {
+            self.portable_attempted = pending.as_ref().map(|p| p.snapshot().to_owned());
+        }
+        let name = self.device_name(paths.source == LAPTOP).to_owned();
+        let projects = self.settings.projects_folder.clone();
+        let (tx, rx) = mpsc::channel();
+        self.portable_worker = Some(rx);
+        self.portable_error = false;
+        self.portable_status = "Preparing drive transfer".into();
+        self.portable_progress = Some(preparing(&self.portable_status));
+        let context = context.clone();
+        std::thread::spawn(move || {
+            let report = |state| {
+                let _ = tx.send(Message::Progress(state));
+                context.request_repaint();
+            };
+            let result = if let Some(drive) = drive {
+                portable::export(&paths.home, &drive, &name, &report)
+            } else if let Some(pending) = pending {
+                portable::import(&paths.home, &pending, projects.as_deref(), &report)
+            } else {
+                Err(anyhow::anyhow!("No drive transfer found"))
+            };
+            let _ = tx.send(Message::Done(result));
+            context.request_repaint();
+        });
+    }
+
+    fn update_portable(&mut self, context: &egui::Context) {
+        if let Some(worker) = &self.portable_worker {
+            while let Ok(message) = worker.try_recv() {
+                match message {
+                    Message::Progress(state) => {
+                        self.portable_status.clone_from(&state.detail);
+                        self.portable_progress = Some(state);
+                    }
+                    Message::Done(result) => {
+                        self.portable_error = result.is_err();
+                        self.portable_status = result.unwrap_or_else(|error| format!("{error:#}"));
+                        self.portable_worker = None;
+                        self.portable_progress = None;
+                        self.portable_next_scan = Instant::now();
+                        break;
+                    }
+                    Message::Connection(_) => {}
+                }
+            }
+        }
+        if self.worker.is_none()
+            && self.portable_worker.is_none()
+            && let Some(result) = self
+                .portable_scan
+                .as_ref()
+                .and_then(|scan| scan.try_recv().ok())
+        {
+            self.portable_scan = None;
+            self.portable_next_scan = Instant::now() + POLL;
+            match result {
+                Ok(pending) => {
+                    let snapshot = pending.as_ref().map(|p| p.snapshot().to_owned());
+                    if snapshot.is_some() && snapshot != self.portable_seen {
+                        self.portable_mode = true;
+                        self.portable_attempted = None;
+                        self.portable_error = false;
+                        self.portable_status =
+                            "Drive transfer detected. Close Codex to import automatically.".into();
+                    }
+                    if snapshot.is_none()
+                        && self.portable_seen.is_some()
+                        && self.portable_attempted.is_none()
+                    {
+                        self.portable_status =
+                            "Reconnect the external drive to import its chats.".into();
+                    }
+                    self.portable_seen = snapshot;
+                    self.portable_pending = pending;
+                }
+                Err(error) => {
+                    self.portable_pending = None;
+                    self.portable_seen = None;
+                    if self.portable_mode && self.portable_worker.is_none() {
+                        self.portable_error = true;
+                        self.portable_status = format!("{error:#}");
+                    }
+                }
+            }
+        }
+        if self.portable_worker.is_none()
+            && self.portable_scan.is_none()
+            && Instant::now() >= self.portable_next_scan
+        {
+            if let Ok(paths) = self.paths.as_ref().cloned() {
+                let (tx, rx) = mpsc::channel();
+                self.portable_scan = Some(rx);
+                let context = context.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(portable::scan(&paths.home));
+                    context.request_repaint();
+                });
+            }
+        }
+        if self.portable_mode
+            && self.portable_worker.is_none()
+            && self.worker.is_none()
+            && self.command.is_none()
+            && self.portable_pending.as_ref().is_some_and(|pending| {
+                self.portable_attempted.as_deref() != Some(pending.snapshot())
+            })
+            && !codex::is_open().unwrap_or(true)
+        {
+            self.start_portable(context, false);
+        }
+        if self.portable_worker.is_some()
+            && context.input(|input| input.viewport().close_requested())
+        {
+            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
     }
 
     fn connect(&mut self, context: &egui::Context) {
@@ -898,6 +1060,7 @@ impl eframe::App for Between {
                 }
             }
         }
+        self.update_portable(context);
         if Instant::now() >= self.next_pair_check {
             self.paired = self.paths.as_ref().is_ok_and(|path| path.pair().is_ok());
             self.next_pair_check = Instant::now() + POLL;
@@ -941,7 +1104,12 @@ impl eframe::App for Between {
                 }
             }
         }
-        if paired && !self.connected && self.worker.is_none() {
+        if paired
+            && !self.connected
+            && self.worker.is_none()
+            && !self.portable_mode
+            && self.portable_worker.is_none()
+        {
             self.connected = true;
             self.connect(context);
         }
@@ -961,6 +1129,8 @@ impl eframe::App for Between {
             .cloned();
         let control = self.delivery.control.clone();
         let can_run = paired
+            && !self.portable_mode
+            && self.portable_worker.is_none()
             && !self.pause.active()
             && self.command.is_none()
             && self.link_error.is_none()

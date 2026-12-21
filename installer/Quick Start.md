@@ -11,6 +11,8 @@
 
 **Keep edits on both PCs.** A one-way sync adds missing chats and updates a shared chat only if the incoming history contains everything already on the receiving PC. If both PCs have different messages, the receiving PC keeps its chat and saves the incoming version for review. Install BTWN 1.1.4 or later on both PCs for this one-way behavior.
 
+**External drive (offline).** Fully quit Codex, open **External drive**, and select **Export chats to drive**. Choose the root of your USB drive. After the export finishes, safely eject the drive and plug it into the other PC. Open BTWN and fully quit Codex to let the import start automatically. The export includes chats, available attachments, and the sidebar. No pairing is needed. The drive contains readable private chat data, so keep it secure.
+
 [Website](https://iamo3.github.io/BTWN/) · [Feature guide and source code](https://github.com/iaMO3/BTWN) · [Current release](https://github.com/iaMO3/BTWN/releases/latest)
 
 See the included LICENSE.txt for the BTWN license and the two notices files for dependency licenses.
