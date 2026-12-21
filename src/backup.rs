@@ -2343,6 +2343,169 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "Requires an isolated Codex backup fixture and a connected test drive"]
+    fn native_external_drive_preserves_existing_chats_and_imports_missing_chats() -> Result<()> {
+        let source = PathBuf::from(
+            std::env::var_os("BETWEEN_RESTORE_SOURCE").context("Set the source fixture")?,
+        );
+        let drive = PathBuf::from(
+            std::env::var_os("BTWN_PORTABLE_TEST_ROOT").context("Set the test drive root")?,
+        );
+        let usb = tempfile::Builder::new()
+            .prefix("btwn-native-drive-")
+            .tempdir_in(drive)?;
+        let work = tempfile::tempdir()?;
+        let home = work.path().join("receiver");
+        let stage = work.path().join("export");
+        let base = work.path().join("btwn");
+        let tag = "20260101-120000-abcde123";
+        let root = stage.join("Snapshots").join(tag);
+        let sender = root.join("VerifiedChatData");
+        let raw = raw_files(&source)?;
+        let registered = codex::threads(&codex::ro(&source.join(codex::DATABASES[0]))?)?;
+        let chosen = registered
+            .iter()
+            .filter_map(|(id, _, _)| {
+                let mut owners = raw.iter().filter(|record| &record.owner == id);
+                let record = owners.next()?;
+                (owners.next().is_none()
+                    && record.parent.is_none()
+                    && &record.physical == id
+                    && raw.iter().all(|row| row.parent.as_ref() != Some(id))
+                    && record.path.metadata().ok()?.len() < 8 * 1024 * 1024)
+                    .then_some(record.clone())
+            })
+            .take(4)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            chosen.len(),
+            4,
+            "Need four independent chats in the fixture"
+        );
+        let sender_raw = &chosen[..3];
+        let receiver_raw = vec![chosen[0].clone(), chosen[3].clone()];
+        for (destination, selected) in [(&sender, sender_raw), (&home, receiver_raw.as_slice())] {
+            profile(&source, selected, destination)?;
+            let db = codex::connect(&destination.join(codex::DATABASES[0]))?;
+            for (id, _, _) in codex::threads(&db)? {
+                if !selected.iter().any(|row| row.owner == id) {
+                    db.execute("DELETE FROM threads WHERE id=?", [&id])?;
+                }
+            }
+            drop(db);
+        }
+        let app = codex::App::locate()?;
+        let noop = |_: &str| Ok(());
+        let expected_sender = codex::read_profiles(&app, &sender, None, noop)?;
+        let expected_receiver = codex::read_profiles(&app, &home, None, noop)?;
+        assert_eq!(expected_sender.len(), 3);
+        assert_eq!(expected_receiver.len(), 2);
+        let attachment = b"portable attachment verification";
+        let object_name = "sample.txt";
+        let attachment_path = root.join("AssetObjects").join(object_name);
+        mkdir_parent(&attachment_path)?;
+        fs::write(&attachment_path, attachment)?;
+        let digest = checksum(attachment);
+        write(
+            &root.join("ASSETS.json"),
+            &vec![Asset {
+                original: "C:\\BTWN-test-source\\sample.txt".into(),
+                object: Some(object_name.into()),
+                sha256: Some(digest.clone()),
+            }],
+        )?;
+        write(&root.join("PROJECTS.json"), &Projects::default())?;
+        write(&root.join("HISTORY.json"), &expected_sender)?;
+        write(
+            &root.join(sidebar::MANIFEST),
+            &sidebar::export(Some(&sender), &sender.join(codex::DATABASES[0]))?,
+        )?;
+        checkpoint(&sender)?;
+        let mut files = vec![];
+        for name in [
+            "ASSETS.json",
+            "PROJECTS.json",
+            "HISTORY.json",
+            sidebar::MANIFEST,
+        ] {
+            files.push(entry(&root, &root.join(name))?);
+        }
+        files.push(entry(&root, &attachment_path)?);
+        for name in codex::DATABASES {
+            files.push(entry(&root, &sender.join(name))?);
+        }
+        for row in sender_raw {
+            files.push(entry(&root, &sender.join(&row.relative))?);
+        }
+        let manifest = Index {
+            snapshot: tag.into(),
+            source: crate::lan::PC.into(),
+            app_version: app.version.clone(),
+            files,
+            chats: expected_sender.len(),
+            project_files: 0,
+        };
+        write(&root.join("TRANSFER.json"), &manifest)?;
+        let mut rows = manifest
+            .files
+            .iter()
+            .map(|row| Entry {
+                path: format!("Snapshots/{tag}/{}", row.path),
+                ..row.clone()
+            })
+            .collect::<Vec<_>>();
+        rows.push(entry(&stage, &root.join("TRANSFER.json"))?);
+        let offer = Offer {
+            snapshot: tag.into(),
+            source: crate::lan::PC.into(),
+            files: rows,
+        };
+        offer.validate(crate::lan::PC)?;
+        let download =
+            crate::portable::test_drive_roundtrip(usb.path(), &stage, &home, &base, offer)?;
+        let projects = work.path().join("projects");
+        let summary = apply_checked(
+            &download,
+            &home,
+            &base,
+            crate::lan::PC,
+            RestoreOptions {
+                match_sender: false,
+                projects_folder: Some(&projects),
+                original_chat: None,
+            },
+            &|path, row| {
+                ensure!(
+                    row.is_none() && path.is_file(),
+                    "A portable attachment was not staged"
+                );
+                Ok(())
+            },
+            &noop,
+            || Ok(false),
+        )?;
+        let mut expected = expected_receiver;
+        expected.extend(expected_sender);
+        assert_eq!(codex::read_profiles(&app, &home, None, noop)?, expected);
+        assert_eq!(
+            fs::read(
+                base.join("Received/Attachments")
+                    .join(digest)
+                    .join(object_name)
+            )?,
+            attachment
+        );
+        let outcome = outcome(&download, &home, &base, tag)?;
+        assert_eq!(outcome.chat_conflicts, 0);
+        assert!(outcome.sidebar_verified);
+        eprintln!(
+            "Verified {} chat histories and the attachment through the USB drive. {summary}",
+            expected.len()
+        );
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "Requires two isolated native profile fixtures"]
     fn native_update_keeps_the_original_chat_id_and_verified_receiver_backup() -> Result<()> {
         let fixture =

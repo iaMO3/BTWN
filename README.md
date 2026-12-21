@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-**Sync local Codex projects between two Windows PCs.** Send your saved chats, working files, and sidebar layout over Wi-Fi or wired LAN. Once BTWN confirms the transfer, you can keep working with the other PC offline.
+**Sync local Codex projects between two Windows PCs.** Send saved chats, working files, and sidebar layout over Wi-Fi or wired LAN. Carry saved chats, attachments, and sidebar layout between locations on an external drive, even when the PCs are offline.
 
 <p align="center">
   <a href="https://github.com/iaMO3/BTWN/releases/latest"><img src="assets/download-windows.svg" width="246" alt="Download BTWN for Windows x64"></a>

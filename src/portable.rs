@@ -369,6 +369,39 @@ pub fn import(
 }
 
 #[cfg(test)]
+pub(crate) fn test_drive_roundtrip(
+    drive: &Path,
+    stage: &Path,
+    home: &Path,
+    base: &Path,
+    offer: Offer,
+) -> Result<PathBuf> {
+    let sender = uuid::Uuid::new_v4().to_string();
+    let package = Package {
+        format: 1,
+        device: sender.clone(),
+        name: "Office test PC".into(),
+        offer,
+    };
+    let root = package_root(drive)?;
+    let noop = |_: Status| {};
+    save_package(&root, stage, &package, &noop)?;
+    assert!(pending_on(base, drive, &sender)?.is_none());
+    let pending =
+        pending_on(base, drive, &identity(base)?)?.context("Expected a foreign drive transfer")?;
+    let output = base.join("Incoming").join(pending.snapshot());
+    materialize(
+        &root,
+        &output,
+        &base.join("Cache"),
+        home,
+        &pending.package.offer,
+        &noop,
+    )?;
+    Ok(output)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
