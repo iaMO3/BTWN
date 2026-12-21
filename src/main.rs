@@ -554,9 +554,12 @@ struct Between {
     sending_job: Option<u64>,
     portable_mode: bool,
     portable_worker: Option<Receiver<Message>>,
-    portable_scan: Option<Receiver<Result<Option<portable::Pending>>>>,
+    portable_scan: Option<Receiver<Result<portable::Scan>>>,
     portable_next_scan: Instant,
     portable_pending: Option<portable::Pending>,
+    portable_drives: Vec<portable::DriveInfo>,
+    portable_selected_drive: Option<PathBuf>,
+    portable_active_drive: Option<PathBuf>,
     portable_seen: Option<String>,
     portable_attempted: Option<String>,
     portable_progress: Option<Status>,
@@ -632,6 +635,9 @@ impl Between {
             portable_scan: None,
             portable_next_scan: Instant::now(),
             portable_pending: None,
+            portable_drives: Vec::new(),
+            portable_selected_drive: None,
+            portable_active_drive: None,
             portable_seen: None,
             portable_attempted: None,
             portable_progress: None,
@@ -654,13 +660,18 @@ impl Between {
             return;
         };
         let drive = if export {
-            let Some(drive) = rfd::FileDialog::new()
-                .set_title("Choose the external drive root")
-                .pick_folder()
-            else {
-                return;
-            };
-            Some(drive)
+            if let Some(selected) = self.portable_selected_drive.as_ref() {
+                Some(selected.clone())
+            } else {
+                let mut picker = rfd::FileDialog::new().set_title("Choose the external drive root");
+                if let Some(drive) = self.portable_drives.first() {
+                    picker = picker.set_directory(&drive.root);
+                }
+                let Some(drive) = picker.pick_folder() else {
+                    return;
+                };
+                Some(drive)
+            }
         } else {
             None
         };
@@ -670,7 +681,17 @@ impl Between {
         }
         if !export {
             self.portable_attempted = pending.as_ref().map(|p| p.snapshot().to_owned());
+        } else if let Some(selected) = drive.as_ref()
+            && self
+                .portable_drives
+                .iter()
+                .any(|item| &item.root == selected)
+        {
+            self.portable_selected_drive = Some(selected.clone());
         }
+        self.portable_active_drive = drive
+            .clone()
+            .or_else(|| pending.as_ref().map(|p| p.drive.clone()));
         let name = self.device_name(paths.source == LAPTOP).to_owned();
         let projects = self.settings.projects_folder.clone();
         let (tx, rx) = mpsc::channel();
@@ -708,6 +729,7 @@ impl Between {
                         self.portable_error = result.is_err();
                         self.portable_status = result.unwrap_or_else(|error| format!("{error:#}"));
                         self.portable_worker = None;
+                        self.portable_active_drive = None;
                         self.portable_progress = None;
                         self.portable_next_scan = Instant::now();
                         break;
@@ -726,7 +748,21 @@ impl Between {
             self.portable_scan = None;
             self.portable_next_scan = Instant::now() + POLL;
             match result {
-                Ok(pending) => {
+                Ok(scan) => {
+                    self.portable_drives = scan.drives;
+                    if self.portable_selected_drive.as_ref().is_some_and(|root| {
+                        !self.portable_drives.iter().any(|drive| &drive.root == root)
+                    }) {
+                        self.portable_selected_drive = None;
+                    }
+                    let pending = scan.pending;
+                    if pending.is_none()
+                        && let Some(error) = scan.error
+                        && self.portable_mode
+                    {
+                        self.portable_error = true;
+                        self.portable_status = error;
+                    }
                     let snapshot = pending.as_ref().map(|p| p.snapshot().to_owned());
                     if snapshot.is_some() && snapshot != self.portable_seen {
                         self.portable_mode = true;

@@ -27,6 +27,32 @@ pub struct Pending {
     package: Package,
 }
 
+#[derive(Clone, Debug)]
+pub struct DriveInfo {
+    pub root: PathBuf,
+    pub label: String,
+    pub space: Option<(u64, u64)>,
+}
+
+impl DriveInfo {
+    pub fn display_name(&self) -> String {
+        format!(
+            "{} ({})",
+            self.label,
+            self.root
+                .display()
+                .to_string()
+                .trim_end_matches(['\\', '/'])
+        )
+    }
+}
+
+pub struct Scan {
+    pub pending: Option<Pending>,
+    pub drives: Vec<DriveInfo>,
+    pub error: Option<String>,
+}
+
 impl Pending {
     pub fn name(&self) -> &str {
         &self.package.name
@@ -69,6 +95,135 @@ fn drives() -> Vec<PathBuf> {
                 .then(|| PathBuf::from(format!("{}:\\", char::from(letter))))
         })
         .collect()
+}
+
+#[cfg(windows)]
+fn external_drive(root: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Storage::FileSystem::{
+            BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, GetDriveTypeW,
+        },
+        System::{
+            IO::DeviceIoControl,
+            Ioctl::{
+                IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
+                STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
+            },
+        },
+    };
+    let wide = root
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    if unsafe { GetDriveTypeW(wide.as_ptr()) } == 2 {
+        return true;
+    }
+    // Windows reports some USB SSDs as fixed drives. Query only storage metadata
+    // through a handle with no read/write access to the volume's contents.
+    let volume = format!(r"\\.\{}", root.to_string_lossy().trim_end_matches('\\'));
+    let Ok(handle) = fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(volume)
+    else {
+        return false;
+    };
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut data = [0u32; 1024];
+    let mut returned = 0;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle.as_raw_handle(),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&query as *const STORAGE_PROPERTY_QUERY).cast(),
+            std::mem::size_of_val(&query) as u32,
+            data.as_mut_ptr().cast(),
+            std::mem::size_of_val(&data) as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    let offset = std::mem::offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType);
+    ok != 0
+        && returned as usize >= offset + 4
+        && [BusTypeUsb, BusType1394, BusTypeSd, BusTypeMmc].contains(&(data[offset / 4] as i32))
+}
+
+#[cfg(windows)]
+fn volume_label(root: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let wide = root
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut label = [0u16; 261];
+    let result = unsafe {
+        GetVolumeInformationW(
+            wide.as_ptr(),
+            label.as_mut_ptr(),
+            label.len() as u32,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        let size = label.iter().position(|&c| c == 0).unwrap_or(label.len());
+        if size > 0 {
+            return Some(String::from_utf16_lossy(&label[..size]));
+        }
+        return Some("External drive".into());
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn external_drive(_: &Path) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn volume_label(_: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn volume_space(root: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide = root
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut available = 0;
+    let mut total = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0 && total > 0).then_some((available, total))
+}
+
+#[cfg(not(windows))]
+fn volume_space(_: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 #[cfg(not(windows))]
@@ -114,20 +269,35 @@ fn pending_on(base: &Path, drive: &Path, id: &str) -> Result<Option<Pending>> {
     }))
 }
 
-pub fn scan(base: &Path) -> Result<Option<Pending>> {
+pub fn scan(base: &Path) -> Result<Scan> {
     let id = identity(base)?;
-    let mut failure = None;
+    let mut result = Scan {
+        pending: None,
+        drives: Vec::new(),
+        error: None,
+    };
     for drive in drives() {
-        match pending_on(base, &drive, &id) {
-            Ok(Some(pending)) => return Ok(Some(pending)),
-            Ok(None) => {}
-            Err(error) => failure = Some(error),
+        let pending = match pending_on(base, &drive, &id) {
+            Ok(pending) => pending,
+            Err(error) => {
+                result.error = Some(format!("{error:#}"));
+                None
+            }
+        };
+        if (pending.is_some() || external_drive(&drive))
+            && let Some(label) = volume_label(&drive)
+        {
+            result.drives.push(DriveInfo {
+                label,
+                space: volume_space(&drive),
+                root: drive,
+            });
+        }
+        if result.pending.is_none() {
+            result.pending = pending;
         }
     }
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(None),
-    }
+    Ok(result)
 }
 
 fn object(root: &Path, row: &Entry) -> Result<PathBuf> {
@@ -404,6 +574,24 @@ pub(crate) fn test_drive_roundtrip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Requires a connected external drive root"]
+    fn detects_external_usb_volume_in_scan() -> Result<()> {
+        let root = PathBuf::from(
+            std::env::var_os("BTWN_PORTABLE_TEST_ROOT").context("Set the external drive root")?,
+        );
+        let temp = tempfile::tempdir()?;
+        let result = scan(temp.path())?;
+        let drive = result
+            .drives
+            .iter()
+            .find(|drive| drive.root == root)
+            .context("External drive was not discovered")?;
+        assert!(!drive.label.is_empty());
+        eprintln!("Detected {} ({})", drive.label, drive.root.display());
+        Ok(())
+    }
 
     fn package(stage: &Path, snapshot: &str, device: &str, content: &[u8]) -> Result<Package> {
         let path = format!("Snapshots/{snapshot}/TRANSFER.json");

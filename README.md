@@ -20,7 +20,12 @@
   <a href="assets/device-settings.webp"><img src="assets/device-settings.webp" width="365" alt="BTWN's dark device settings with a name field, device type and five icon choices."></a>
 </p>
 
-The dashboard and settings previews use example device names. Select either image for a closer look.
+The dashboard and settings previews use example device names. Select an image for a closer look.
+
+<p align="center">
+  <a href="assets/external-drive.webp"><img src="assets/external-drive.webp" width="365" alt="BTWN external drive mode with connected USB drive cards, storage capacity, and export controls."></a>
+  <a href="assets/transfer-settings.webp"><img src="assets/transfer-settings.webp" width="365" alt="BTWN transfer settings with automatic receive folder and network controls."></a>
+</p>
 
 ## First-time setup
 
@@ -45,8 +50,8 @@ Project scans skip linked folders and common generated or private files, includi
 
 ## Transfer chats offline with an external drive
 
-1. Install BTWN 1.1.7 or later on both PCs and initialize Codex on each. Fully quit Codex on the sending PC.
-2. Plug in a USB hard drive or flash drive. Open **External drive**, click **Export chats to drive**, and select the drive's root (for example `E:\`). Wait for BTWN to confirm the export, then safely eject the drive.
+1. Install the latest BTWN on both PCs and initialize Codex on each. Fully quit Codex on the sending PC.
+2. Plug in a USB hard drive or flash drive. Open **External drive** and select the connected drive card. BTWN shows the drive label, letter, free space and storage usage. Click **Export chats to drive** or use **Browse & export** to choose a destination manually. Wait for BTWN to confirm the export, then safely eject the drive.
 3. Plug the drive into the receiving PC and open BTWN. It detects the completed transfer automatically and imports it as soon as Codex is fully closed. No network or pairing file is needed.
 4. Open Codex after BTWN confirms the import. If histories differ, the incoming versions remain available for review in **Settings → Transfers → Open received files**.
 
@@ -60,7 +65,7 @@ Each drive transfer includes local chats, available attachments and project side
 | **Receive** | The paired PC has the work you want on this one. |
 | **Automatic** | You work on both PCs. BTWN checks both directions about every two minutes while it is open and the PCs can reach each other. Divergent chat histories are kept for review. |
 
-**Watch or pause from either PC.** The dashboard shows the paired device names, connection state, and transfer direction. Both PCs use the receiver's progress. **Resume sync** continues a paused job. **Stop sync** ends a job so you can restart. The hosting PC can resume or stop while the other PC is offline.
+**Watch or pause from either PC.** The dashboard shows the paired device names, connection state, and transfer direction. Both PCs use the receiver's progress. The large **Pause sync** and **Stop sync** controls stay together during a network job. **Resume sync** continues the same paused job and **Stop sync** ends it so you can restart. The hosting PC can pause, resume or stop while the other PC is offline. Already verified files are reused on retry.
 
 Install 1.1.4 or later on both PCs for one-way sync. BTWN adds missing chats and updates a shared chat when the incoming history contains the messages you already have. When both copies have different messages, BTWN preserves the local chat and saves the incoming version for review.
 
@@ -97,13 +102,13 @@ Open **Settings → Transfers → Open received files** on the receiving PC. Ope
 | **Transfers** | Choose or reset the destination for new projects, open received files, and check the network port. The hosting PC can export its pairing file. The PC that joined can adjust the discovery timeout from 500 to 5,000 ms. |
 | **Appearance** | Choose **Light**, **Dark**, or **Match Windows**. Use the dashboard theme button for a quick switch. **Reduce motion** controls animations, and BTWN respects the Windows animation preference. |
 
-The dashboard adapts as you resize it. Wide windows put device status and sync controls side by side. Short, narrow windows keep the main action within reach while the content scrolls. Settings keeps its tabs and Save or Done button accessible.
+Network and External drive each have a dedicated dashboard with a visual connection card. The device, transfer and appearance settings use consistent cards, controls and icon previews. The dashboard adapts as you resize it. Wide windows put device status and sync controls side by side. Short, narrow windows keep the main action within reach while the content scrolls. Settings keeps its tabs and Save or Done button accessible.
 
 ## Connection and storage
 
 - **Local discovery.** Paired PCs find each other using authenticated discovery on the LAN. Transfers use HTTPS pinned to the hosting PC's certificate, and received content is verified with SHA-256 checksums.
 - **Windows integration.** The MSI installs BTWN in Program Files, adds a Start menu entry, and registers private-network firewall rules for local-subnet TCP and UDP port **53328**. The release includes an installer checksum. The MSI is unsigned.
-- **Local storage.** BTWN stores pairing, transfer, receipt, and recovery data under `%LOCALAPPDATA%\BTWN`. New project files default to `Documents\Desktop-Projects-Initial` for a standard Codex profile. Choose another folder under **Settings → Transfers**.
+- **Local storage.** BTWN stores pairing, transfer, receipt, and recovery data under `%LOCALAPPDATA%\BTWN`. Automatic placement uses registered local Codex folders across drives and detects a parent for new projects. Choose another folder under **Settings → Transfers**.
 - **Compatibility.** BTWN reads the Windows Codex app's local project and chat storage. ChatGPT website conversations and cloud workspace memberships are outside its scope. The receiving PC must have the same or a newer app version than the sender.
 
 ## Troubleshooting

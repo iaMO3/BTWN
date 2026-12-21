@@ -1,6 +1,6 @@
 [package]
 name = "between"
-version = "1.1.8"
+version = "1.1.13"
 license = "MIT"
 repository = "https://github.com/iaMO3/BTWN"
 description = "PC-to-PC sync for local Codex projects on Windows"
@@ -25,7 +25,7 @@ tempfile = "3"
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl"] }
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
 zstd = "0.13"
 
