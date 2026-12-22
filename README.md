@@ -11,7 +11,18 @@
   <a href="https://github.com/iaMO3/BTWN/releases/latest"><img src="assets/download-windows.svg" width="246" alt="Download BTWN for Windows x64"></a>
 </p>
 
-<p align="center"><a href="https://iamo3.github.io/BTWN/">Product website</a> &nbsp;·&nbsp; <a href="#first-time-setup">Quick start</a> &nbsp;·&nbsp; <a href="#what-btwn-syncs">Features</a> &nbsp;·&nbsp; <a href="#build-from-source">Build from source</a></p>
+<p align="center"><a href="https://github.com/iaMO3/BTWN/releases/tag/v1.1.13"><strong>v1.1.13</strong></a> &nbsp;·&nbsp; Windows x64 &nbsp;·&nbsp; <a href="LICENSE.txt">MIT License</a></p>
+
+<p align="center"><a href="https://iamo3.github.io/BTWN/">Product website</a> &nbsp;·&nbsp; <a href="#first-time-setup">Quick start</a> &nbsp;·&nbsp; <a href="#what-btwn-syncs">Features</a> &nbsp;·&nbsp; <a href="#sync-controls">Sync controls</a> &nbsp;·&nbsp; <a href="#build-from-source">Build from source</a></p>
+
+## What's new in 1.1.13
+
+- **Pause, resume and stop.** Larger controls let you pause an active or queued network job, resume it on either connected PC, or stop it and start a new sync.
+- **Shared progress.** Both devices display the receiving PC's reported transfer progress. Verified content can be reused after an interruption.
+- **External drive mode.** Choose a connected USB drive using visual destination cards with its name, drive letter and free space, or browse to a destination.
+- **Refined interface.** Dedicated Network and External drive dashboards, responsive layouts, device icon previews, and visual transfer and appearance settings.
+
+[Download the latest release and see the full changelog](https://github.com/iaMO3/BTWN/releases/tag/v1.1.13).
 
 ## Inside BTWN
 
@@ -65,11 +76,19 @@ Each drive transfer includes local chats, available attachments and project side
 | **Receive** | The paired PC has the work you want on this one. |
 | **Automatic** | You work on both PCs. BTWN checks both directions about every two minutes while it is open and the PCs can reach each other. Divergent chat histories are kept for review. |
 
-**Watch or pause from either PC.** The dashboard shows the paired device names, connection state, and transfer direction. Both PCs use the receiver's progress. The large **Pause sync** and **Stop sync** controls stay together during a network job. **Resume sync** continues the same paused job and **Stop sync** ends it so you can restart. The hosting PC can pause, resume or stop while the other PC is offline. Already verified files are reused on retry.
+The dashboard shows the paired device names, connection status and transfer direction. Both PCs use the receiver's reported progress.
 
-Install 1.1.4 or later on both PCs for one-way sync. BTWN adds missing chats and updates a shared chat when the incoming history contains the messages you already have. When both copies have different messages, BTWN preserves the local chat and saves the incoming version for review.
+| During a network job | What happens |
+| --- | --- |
+| **Pause sync** | Pauses the shared job. Both connected PCs receive the updated state and display the pause status. |
+| **Resume sync** | Continues the same job. Previously verified content is reused and interrupted transfers can retry. |
+| **Stop sync** | Ends the current job and makes Start sync available again. A new sync compares the available data before copying. |
 
-BTWN 1.1.6 can resolve a reviewed desktop-to-laptop chat explicitly using `BTWN.exe --update-original-chat <snapshot> <chat-id> <report-path>` on the receiving PC. This uses a completed desktop transfer and keeps a verified backup of the previous laptop profile. Fully quit Codex before running it.
+The hosting PC can manage pause, resume and stop while its peer is offline. When the joined PC loses its connection, use the host controls or reconnect before continuing. The pause and resume controls also work while a network job is waiting for Codex to close.
+
+Keep BTWN current on both PCs for compatible one-way sync. BTWN adds missing chats and updates a shared chat when the incoming history contains the messages you already have. When both copies have different messages, BTWN preserves the local chat and saves the incoming version for review.
+
+BTWN can resolve a reviewed desktop-to-laptop chat explicitly using `BTWN.exe --update-original-chat <snapshot> <chat-id> <report-path>` on the receiving PC. This uses a completed desktop transfer and keeps a verified backup of the previous laptop profile. Fully quit Codex before running it.
 
 <p align="center">
   <picture>
@@ -116,7 +135,14 @@ Network and External drive each have a dedicated dashboard with a visual connect
 <details>
 <summary><strong>The paired PC stays on “Searching”</strong></summary>
 
-Open BTWN on both PCs and confirm they are on the same trusted LAN. Guest Wi-Fi can isolate devices even when the network name matches. Check the Windows **Private** network profile and the hosting PC's firewall rule. If discovery is slow, increase **Discovery timeout** on the PC that opened the pairing file.
+Open BTWN on the **Network** tab on both PCs and confirm they are on the same trusted LAN. Guest Wi-Fi can isolate devices even when the network name matches. On your trusted LAN, check that the Windows network profile is **Private** and that the hosting PC has BTWN's private-network firewall rules for TCP and UDP port 53328. If discovery is slow, increase **Discovery timeout** on the PC that opened the pairing file.
+
+</details>
+
+<details>
+<summary><strong>A transfer is paused or the connection drops</strong></summary>
+
+Keep BTWN open on both PCs and check the connection status. Select **Resume sync** to continue the paused job. On the hosting PC, **Stop sync** remains available if the other device has disconnected. If you stop a job, reconnect both PCs and choose **Start sync** to compare the content again. A completed file is reused when its checksum matches.
 
 </details>
 
@@ -155,7 +181,7 @@ cargo build --release --locked
 cargo test --release --locked
 ```
 
-Launch `target\release\between.exe`. Adjust the MSYS2 path if you installed it elsewhere. The default suite uses temporary test data. The optional native restore test additionally needs the installed Codex app and a compatible disposable fixture supplied through `BETWEEN_RESTORE_SOURCE`.
+Launch `target\release\between.exe`. Adjust the MSYS2 path if you installed it elsewhere. The default suite uses temporary test data and covers paired HTTPS transfer, interruption and resume, shared progress, incremental file selection, conflict preservation, attachment repair, external-drive reuse and responsive controls. The 1.1.13 release passed all 20 standard tests. The optional native restore test additionally needs the installed Codex app and a compatible disposable fixture supplied through `BETWEEN_RESTORE_SOURCE`.
 
 To produce the MSI, install WiX Toolset 3.14.1 and point the packaging script at the directory containing `candle.exe` and `light.exe`. It builds the app and bundles the icon, quick-start guide, license, and third-party notices.
 
@@ -167,4 +193,6 @@ The MSI is written to `target\installer` under the Cargo target directory. The w
 
 ## License
 
-BTWN is free and open source under the [MIT License](LICENSE.txt). You can use, modify, and redistribute it, including commercially, with the copyright and license notice. Dependencies and the website's Geist typeface retain their own licenses. BTWN is an independent project· [Geist font license](docs/media/Geist-LICENSE.txt)
+BTWN is free and open source under the [MIT License](LICENSE.txt). You can use, modify, and redistribute it, including commercially, with the copyright and license notice. Dependencies and the website's Geist typeface retain their own licenses. [Geist font license](docs/media/Geist-LICENSE.txt).
+
+Independent software by [MO3](https://github.com/iaMO3).
