@@ -5,11 +5,21 @@ const horizontal = window.matchMedia('(max-width: 740px)');
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 const stage = document.querySelector('.art-stage');
 const motionButton = document.querySelector('.motion');
-const demoButton = document.querySelector('#run-demo');
+const demo = document.querySelector('.demo');
+const demoButtons = Array.from(demo.querySelectorAll('.demo-toggle'));
+const stopButtons = Array.from(demo.querySelectorAll('.demo-stop'));
 const demoStatus = document.querySelector('#demo-status');
-const percentages = Array.from(document.querySelectorAll('.percent'));
-const meters = Array.from(document.querySelectorAll('.demo-row progress'));
-const duration = 6400;
+const phases = Array.from(demo.querySelectorAll('.demo-phase'));
+const percentages = Array.from(demo.querySelectorAll('.percent'));
+const meters = Array.from(demo.querySelectorAll('progress'));
+const duration = 14000;
+const demoStates = {
+  ready: { status: 'Ready to sync', label: 'Start sync', icon: '#sync', phases: ['Ready', 'Ready'] },
+  running: { status: 'Transfer in progress', label: 'Pause sync', icon: '#pause', phases: ['Sending', 'Receiving'] },
+  paused: { status: 'Sync paused on both PCs', label: 'Resume sync', icon: '#play', phases: ['Paused', 'Paused'] },
+  stopped: { status: 'Sync stopped', label: 'Start sync', icon: '#sync', phases: ['Stopped', 'Stopped'] },
+  done: { status: 'Both PCs confirmed', label: 'Start sync', icon: '#sync', phases: ['Confirmed', 'Verified'] }
+};
 
 let accumulated = 0;
 let started = null;
@@ -52,7 +62,21 @@ function paintDemo(value) {
   for (const meter of meters) meter.value = value;
   for (const label of percentages) label.textContent = value + '%';
 }
+function setDemoState(state) {
+  const next = demoStates[state];
+  const canStop = state === 'running' || state === 'paused';
+  demo.dataset.state = state;
+  demoStatus.textContent = next.status;
+  demoButtons.forEach((button, index) => {
+    button.querySelector('span').textContent = next.label;
+    button.querySelector('use').setAttribute('href', next.icon);
+    phases[index].textContent = next.phases[index];
+    if (!canStop && document.activeElement === stopButtons[index]) button.focus();
+    stopButtons[index].hidden = !canStop;
+  });
+}
 function tick(now) {
+  if (started === null) return;
   const elapsed = Math.min(duration, accumulated + now - started);
   paintDemo(Math.floor(elapsed / duration * 100));
   if (elapsed < duration) {
@@ -61,8 +85,7 @@ function tick(now) {
   }
   started = null;
   accumulated = duration;
-  demoStatus.textContent = 'Both PCs confirmed';
-  demoButton.textContent = 'Replay preview';
+  setDemoState('done');
 }
 function pauseDemo() {
   if (started === null) return;
@@ -70,18 +93,24 @@ function pauseDemo() {
   cancelAnimationFrame(frame);
   started = null;
   paintDemo(Math.floor(accumulated / duration * 100));
-  const done = accumulated >= duration;
-  demoStatus.textContent = done ? 'Both PCs confirmed' : 'Paused';
-  demoButton.textContent = done ? 'Replay preview' : 'Resume preview';
+  setDemoState(accumulated >= duration ? 'done' : 'paused');
 }
-demoButton.addEventListener('click', () => {
+function toggleDemo() {
   if (started !== null) { pauseDemo(); return; }
   if (accumulated >= duration) accumulated = 0;
   started = performance.now();
-  demoButton.textContent = 'Pause preview';
-  demoStatus.textContent = 'Transferring';
+  setDemoState('running');
   tick(started);
-});
+}
+function stopDemo() {
+  cancelAnimationFrame(frame);
+  started = null;
+  accumulated = 0;
+  paintDemo(0);
+  setDemoState('stopped');
+}
+demoButtons.forEach(button => button.addEventListener('click', toggleDemo));
+stopButtons.forEach(button => button.addEventListener('click', stopDemo));
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseDemo(); });
 
 function selectTab(tab, focus = false) {
