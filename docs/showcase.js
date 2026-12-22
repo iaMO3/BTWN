@@ -1,9 +1,11 @@
 const root = document.documentElement;
 const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 const tabList = tabs[0].parentElement;
-const horizontal = window.matchMedia('(max-width: 740px)');
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 const stage = document.querySelector('.art-stage');
+const productScene = document.querySelector('.product-scene');
+const features = Array.from(document.querySelectorAll('.feature'));
+const revealItems = Array.from(document.querySelectorAll('[data-reveal]'));
 const motionButton = document.querySelector('.motion');
 const demo = document.querySelector('.demo');
 const demoButtons = Array.from(demo.querySelectorAll('.demo-toggle'));
@@ -36,7 +38,11 @@ function updateMotion() {
   motionButton.setAttribute('aria-label', label);
   motionButton.title = label;
   motionButton.querySelector('use').setAttribute('href', paused ? '#play' : '#pause');
-  if (paused) clearTilt();
+  if (paused) {
+    clearTilt();
+    clearSceneTilt();
+    revealItems.forEach(item => item.classList.add('is-revealed'));
+  }
 }
 function clearTilt() {
   stage.style.removeProperty('--tilt-x');
@@ -55,6 +61,44 @@ stage.addEventListener('pointermove', event => {
   stage.style.setProperty('--tilt-y', ((event.clientY - bounds.top) / bounds.height * 10 - 5) + 'px');
 });
 stage.addEventListener('pointerleave', clearTilt);
+
+function clearSceneTilt() {
+  productScene.style.removeProperty('--scene-x');
+  productScene.style.removeProperty('--scene-y');
+}
+productScene.addEventListener('pointermove', event => {
+  if (root.dataset.motion === 'off' || event.pointerType !== 'mouse') return;
+  const bounds = productScene.getBoundingClientRect();
+  productScene.style.setProperty('--scene-x', ((event.clientX - bounds.left) / bounds.width - .5) * 14 + 'px');
+  productScene.style.setProperty('--scene-y', ((event.clientY - bounds.top) / bounds.height - .5) * 12 + 'px');
+});
+productScene.addEventListener('pointerleave', clearSceneTilt);
+
+features.forEach(feature => {
+  feature.addEventListener('pointermove', event => {
+    if (root.dataset.motion === 'off' || event.pointerType !== 'mouse') return;
+    const bounds = feature.getBoundingClientRect();
+    feature.style.setProperty('--spot-x', event.clientX - bounds.left + 'px');
+    feature.style.setProperty('--spot-y', event.clientY - bounds.top + 'px');
+  });
+  feature.addEventListener('pointerleave', () => {
+    feature.style.removeProperty('--spot-x');
+    feature.style.removeProperty('--spot-y');
+  });
+});
+
+function initializeReveal() {
+  if (!('IntersectionObserver' in window) || root.dataset.motion === 'off') return;
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add('is-revealed');
+      observer.unobserve(entry.target);
+    }
+  }, { threshold: .05, rootMargin: '0px 0px 160px 0px' });
+  revealItems.forEach(item => observer.observe(item));
+  root.classList.add('reveal-ready');
+}
 
 function paintDemo(value) {
   if (value === lastValue) return;
@@ -123,22 +167,30 @@ function selectTab(tab, focus = false) {
   if (tab.id !== 'tab-transfer') pauseDemo();
   if (focus) tab.focus();
 }
-function updateOrientation() {
-  tabList.setAttribute('aria-orientation', horizontal.matches ? 'horizontal' : 'vertical');
-}
 tabs.forEach((tab, index) => {
   tab.addEventListener('click', () => selectTab(tab));
   tab.addEventListener('keydown', event => {
-    const next = horizontal.matches ? 'ArrowRight' : 'ArrowDown';
-    const previous = horizontal.matches ? 'ArrowLeft' : 'ArrowUp';
+    const next = 'ArrowRight';
+    const previous = 'ArrowLeft';
     const targets = { [next]: (index + 1) % tabs.length, [previous]: (index + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 };
     if (!(event.key in targets)) return;
     event.preventDefault();
     selectTab(tabs[targets[event.key]], true);
   });
 });
-horizontal.addEventListener('change', updateOrientation);
-updateOrientation();
+document.querySelectorAll('.preview-link[data-tab]').forEach(link => {
+  link.addEventListener('click', event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const target = tabs.find(tab => tab.id === link.dataset.tab);
+    if (!target) return;
+    event.preventDefault();
+    selectTab(target);
+    target.focus({ preventScroll: true });
+    document.querySelector('#product').scrollIntoView({ behavior: root.dataset.motion === 'off' ? 'auto' : 'smooth' });
+  });
+});
+tabList.setAttribute('aria-orientation', 'horizontal');
 selectTab(tabs[0]);
 updateMotion();
 root.classList.add('enhanced');
+initializeReveal();
