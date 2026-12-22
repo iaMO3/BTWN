@@ -1,11 +1,8 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/btwn-cover-dark.svg">
-    <img src="assets/btwn-cover.svg" width="1120" alt="BTWN — Pick up on your other PC. Local Codex projects, chats, and files.">
-  </picture>
+  <a href="https://iamo3.github.io/BTWN/"><img src="assets/website-cover.svg" width="1120" alt="BTWN — Two PCs. One workspace. Local Codex projects, chats and files over a network or external drive."></a>
 </h1>
 
-**Sync local Codex projects between two Windows PCs.** Send saved chats, working files, and sidebar layout over Wi-Fi or wired LAN. Carry saved chats, attachments, and sidebar layout between locations on an external drive, even when the PCs are offline.
+<p align="center"><strong>Sync local Codex projects between two Windows PCs.</strong><br>Pick up your chats, working files, attachments and sidebar wherever you work.<br>Transfer over your own network or take your chats and sidebar with you on a USB drive.</p>
 
 <p align="center">
   <a href="https://github.com/iaMO3/BTWN/releases/latest"><img src="assets/download-windows.svg" width="246" alt="Download BTWN for Windows x64"></a>
@@ -13,7 +10,7 @@
 
 <p align="center"><a href="https://github.com/iaMO3/BTWN/releases/tag/v1.1.13"><strong>v1.1.13</strong></a> &nbsp;·&nbsp; Windows x64 &nbsp;·&nbsp; <a href="LICENSE.txt">MIT License</a></p>
 
-<p align="center"><a href="https://iamo3.github.io/BTWN/">Product website</a> &nbsp;·&nbsp; <a href="#first-time-setup">Quick start</a> &nbsp;·&nbsp; <a href="#what-btwn-syncs">Features</a> &nbsp;·&nbsp; <a href="#sync-controls">Sync controls</a> &nbsp;·&nbsp; <a href="#build-from-source">Build from source</a></p>
+<p align="center"><a href="https://iamo3.github.io/BTWN/">Product website</a> &nbsp;·&nbsp; <a href="#first-time-setup">Quick start</a> &nbsp;·&nbsp; <a href="#your-work-travels-with-you">Features</a> &nbsp;·&nbsp; <a href="#sync-controls">Sync controls</a> &nbsp;·&nbsp; <a href="#build-from-source">Build from source</a></p>
 
 ## What's new in 1.1.13
 
@@ -24,19 +21,58 @@
 
 [Download the latest release and see the full changelog](https://github.com/iaMO3/BTWN/releases/tag/v1.1.13).
 
-## Inside BTWN
+## A seamless handoff
+
+One pair of PCs. Choose what moves between them, pause and resume from either connected computer, and see when the receiving PC confirms it.
 
 <p align="center">
   <a href="assets/dashboard.webp"><img src="assets/dashboard.webp" width="365" alt="BTWN's light dashboard with Studio PC and Travel PC connected, Send selected and project files included."></a>
-  <a href="assets/device-settings.webp"><img src="assets/device-settings.webp" width="365" alt="BTWN's dark device settings with a name field, device type and five icon choices."></a>
+  <a href="docs/media/progress.webp"><img src="docs/media/progress.webp" width="365" alt="BTWN's dark network dashboard during a transfer with 75 percent progress and large Pause sync and Stop sync controls."></a>
 </p>
 
-The dashboard and settings previews use example device names. Select an image for a closer look.
+<p align="center">Real BTWN interface previews with example device names.<br><a href="https://iamo3.github.io/BTWN/#product"><strong>Explore the interactive product showcase</strong></a> and try the shared sync controls.</p>
 
-<p align="center">
-  <a href="assets/external-drive.webp"><img src="assets/external-drive.webp" width="365" alt="BTWN external drive mode with connected USB drive cards, storage capacity, and export controls."></a>
-  <a href="assets/transfer-settings.webp"><img src="assets/transfer-settings.webp" width="365" alt="BTWN transfer settings with automatic receive folder and network controls."></a>
-</p>
+## Your work travels with you
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="#what-btwn-syncs"><img src="docs/media/files-glass.webp" alt="Translucent blue and violet glass folders with a single document moving between them." width="440"></a>
+      <h3>Only what changed.</h3>
+      <p>Compare first. Copy missing project files directly from registered folders across drives. Reuse verified content and preserve local edits.</p>
+      <a href="#what-btwn-syncs">Explore file and chat sync &rarr;</a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="#transfer-chats-offline-with-an-external-drive"><img src="docs/media/portable-ssd.webp" alt="Graphite portable SSD with cyan and violet lighting and a USB-C cable." width="440"></a>
+      <h3>Take it offline.</h3>
+      <p>Choose a connected drive by name and free space. Carry saved chats, available attachments and the project sidebar, even between locations without a shared network.</p>
+      <a href="#transfer-chats-offline-with-an-external-drive">Explore external drive mode &rarr;</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="#what-btwn-syncs"><img src="assets/workspace-visual.svg" alt="Illustrative project workspace with chats, sidebar grouping and a verified image attachment." width="440"></a>
+      <h3>Every conversation. Every project.</h3>
+      <p>Bring your saved history and its context, including available attachments, project groups and sidebar preferences.</p>
+      <a href="#what-btwn-syncs">Explore conversation sync &rarr;</a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="#connection-and-storage"><img src="assets/private-lan.svg" alt="Two computers connected over an authenticated private local network with pinned HTTPS and SHA-256 verification." width="440"></a>
+      <h3>Private by design.</h3>
+      <p>Transfer locally over authenticated, encrypted connections. Verify content and keep local history and conflicting versions recoverable.</p>
+      <a href="#connection-and-storage">Explore connection and storage &rarr;</a>
+    </td>
+  </tr>
+</table>
+
+| Feature | Experience |
+| --- | --- |
+| **Every conversation. Every project.** | Saved and archived local chats, available inline images and linked attachments, project names, icons, colors, groupings and sidebar order. [What BTWN syncs](#what-btwn-syncs) |
+| **Only what changed.** | Incremental file comparison, matching content reused, direct file transfers and automatic or custom project placement across drives. [Project files](#what-btwn-syncs) |
+| **Sync on your terms.** | Send, Receive or Automatic. Synchronized receiver progress, Pause, Resume and Stop; verified files can be reused after an interruption. [Sync controls](#sync-controls) |
+| **Take it offline.** | Dedicated External drive tab, detected USB storage with available space, checksum-verified export and automatic import when Codex is closed. [External drive guide](#transfer-chats-offline-with-an-external-drive) |
+| **Private by design.** | Authenticated LAN discovery, pinned HTTPS, SHA-256 verification, preserved receiver-only histories and local files, and recoverable conflicting versions. [Connection and storage](#connection-and-storage) |
+| **Make it feel like yours.** | Custom device names, types and icons, light and dark themes, system appearance, motion preferences and responsive settings. [Settings](#settings) |
 
 ## First-time setup
 
@@ -60,6 +96,8 @@ The dashboard and settings previews use example device names. Select an image fo
 Project scans skip linked folders and common generated or private files, including `.git`, `node_modules`, build caches, `.env`, key files, and local database files. Leaving **Include project files** off lets you transfer chat history, available attachments, and the sidebar without copying the project folders.
 
 ## Transfer chats offline with an external drive
+
+<p align="center"><a href="assets/external-drive.webp"><img src="assets/external-drive.webp" width="410" alt="BTWN external drive dashboard with USB destination selection, drive names, capacity indicators and export action."></a></p>
 
 1. Install the latest BTWN on both PCs and initialize Codex on each. Fully quit Codex on the sending PC.
 2. Plug in a USB hard drive or flash drive. Open **External drive** and select the connected drive card. BTWN shows the drive label, letter, free space and storage usage. Click **Export chats to drive** or use **Browse & export** to choose a destination manually. Wait for BTWN to confirm the export, then safely eject the drive.
@@ -85,6 +123,8 @@ The dashboard shows the paired device names, connection status and transfer dire
 | **Stop sync** | Ends the current job and makes Start sync available again. A new sync compares the available data before copying. |
 
 The hosting PC can manage pause, resume and stop while its peer is offline. When the joined PC loses its connection, use the host controls or reconnect before continuing. The pause and resume controls also work while a network job is waiting for Codex to close.
+
+[Try the synchronized Pause, Resume and Stop controls in the website's simulated transfer.](https://iamo3.github.io/BTWN/#product) Select **Sync controls** in the product showcase.
 
 Keep BTWN current on both PCs for compatible one-way sync. BTWN adds missing chats and updates a shared chat when the incoming history contains the messages you already have. When both copies have different messages, BTWN preserves the local chat and saves the incoming version for review.
 
@@ -114,6 +154,11 @@ Open **Settings → Transfers → Open received files** on the receiving PC. Ope
 | A chat diverged in Automatic mode, or replacing it would affect a receiver-only fork | BTWN preserves the separate histories. **Chats to review.json** identifies the chats and the saved incoming copy. |
 
 ## Settings
+
+<p align="center">
+  <a href="assets/device-settings.webp"><img src="assets/device-settings.webp" width="365" alt="BTWN device settings with example device name, desktop or laptop type and five device icon choices."></a>
+  <a href="assets/transfer-settings.webp"><img src="assets/transfer-settings.webp" width="365" alt="BTWN transfer settings with automatic destination selection, custom receive folder and private network controls."></a>
+</p>
 
 | Tab | Available controls |
 | --- | --- |
