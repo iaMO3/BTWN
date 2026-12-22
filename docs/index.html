@@ -14,8 +14,8 @@
   <link rel="icon" type="image/svg+xml" href="./media/mark.svg">
   <link rel="preload" href="./media/geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./media/hero.webp" as="image" fetchpriority="high">
-  <link rel="stylesheet" href="./style.css?v=1.1.13">
-  <script src="./showcase.js" defer></script>
+  <link rel="stylesheet" href="./style.css?v=1.1.13-2">
+  <script src="./showcase.js?v=1.1.13-2" defer></script>
 </head>
 <body id="top">
   <a class="skip" href="#main">Skip to content</a>
@@ -32,11 +32,16 @@
     <symbol id="monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2.2"/><path d="M12 17v3m-4 1h8"/></symbol>
     <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></symbol>
     <symbol id="play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-5 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM7 9h10M7 13h7"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v10H3z"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-4 8-8 10-4-2-8-5-8-10V6zM8.5 12l2.5 2.5 4.5-5"/></symbol>
+    <symbol id="sync" viewBox="0 0 24 24"><path d="M20 8a9 9 0 0 0-15-2L3 8m0-5v5h5m-4 8a9 9 0 0 0 15 2l2-2m0 5v-5h-5"/></symbol>
   </defs></svg>
 
   <header class="topbar wrap">
     <a class="wordmark" href="#top" aria-label="BTWN home"><img src="./media/mark.svg" width="32" height="32" alt="">BTWN</a>
-    <nav aria-label="Main navigation"><a href="#product">Product</a><a href="#setup">Setup</a><a class="git-link" href="https://github.com/iaMO3/BTWN">GitHub <svg class="icon"><use href="#external"/></svg></a></nav>
+    <nav aria-label="Main navigation"><a href="#product">Product</a><a href="#features">Features</a><a href="#setup">Setup</a><a class="git-link" href="https://github.com/iaMO3/BTWN">GitHub <svg class="icon"><use href="#external"/></svg></a></nav>
     <a class="nav-download" href="#download">Get BTWN <svg class="icon"><use href="#download"/></svg></a>
   </header>
   <main id="main">
@@ -87,7 +92,7 @@
         <div class="tour-menu">
           <div class="tour-tabs" role="tablist" aria-label="App preview" aria-orientation="vertical">
             <button id="tab-overview" role="tab" aria-selected="true" aria-controls="panel-overview"><svg class="icon"><use href="#monitor"/></svg>Dashboard <span aria-hidden="true">&nearr;</span></button>
-            <button id="tab-transfer" role="tab" aria-selected="false" aria-controls="panel-transfer" tabindex="-1"><svg class="icon"><use href="#waves"/></svg>Progress <span aria-hidden="true">&nearr;</span></button>
+            <button id="tab-transfer" role="tab" aria-selected="false" aria-controls="panel-transfer" tabindex="-1"><svg class="icon"><use href="#pause"/></svg>Sync controls <span aria-hidden="true">&nearr;</span></button>
             <button id="tab-drive" role="tab" aria-selected="false" aria-controls="panel-drive" tabindex="-1"><svg class="icon"><use href="#drive"/></svg>External drive <span aria-hidden="true">&nearr;</span></button>
             <button id="tab-devices" role="tab" aria-selected="false" aria-controls="panel-devices" tabindex="-1"><svg class="icon"><use href="#layers"/></svg>Settings <span aria-hidden="true">&nearr;</span></button>
           </div>
@@ -99,14 +104,24 @@
             <div class="screen well-light"><img src="./media/dashboard.webp" width="1110" height="1140" loading="lazy" alt="BTWN dashboard with two connected PCs, Send selected, and Include project files enabled."></div>
           </article>
           <article id="panel-transfer" role="tabpanel" aria-labelledby="tab-transfer">
-            <div class="panel-copy"><h3>Watch both ends.</h3><p>Both PCs show the progress reported by the receiver. Pause, resume or stop a network job with large, consistent controls. Try a transfer with sample data here in your browser.</p></div>
-            <div class="demo">
-              <div class="demo-title"><span class="demo-dot"></span>Transfer preview</div>
-              <div class="demo-row"><div><strong>Studio PC</strong><small>Sending</small></div><span class="percent" aria-hidden="true">0%</span><progress max="100" value="0" aria-label="Studio PC transfer progress">0%</progress></div>
-              <div class="demo-row"><div><strong>Travel PC</strong><small>Receiving</small></div><span class="percent" aria-hidden="true">0%</span><progress max="100" value="0" aria-label="Travel PC transfer progress">0%</progress></div>
-              <div class="demo-controls"><button id="run-demo" class="demo-button" type="button">Start preview</button><span id="demo-status" role="status">Ready</span></div>
+            <div class="panel-copy"><h3>Two PCs. Same progress.</h3><p>Start, pause, resume or stop from either connected computer. Verified files can be reused after an interruption. The hosting PC can also manage a job while its peer is offline.</p></div>
+            <div class="demo" data-state="ready">
+              <div class="demo-title"><span class="demo-dot"></span><span id="demo-status" role="status">Ready to sync</span><span class="demo-sample">Simulated transfer</span></div>
+              <div class="demo-pair">
+                <div class="demo-device" role="group" aria-label="Studio PC controls">
+                  <div class="demo-device-name"><svg class="icon"><use href="#monitor"/></svg><div><strong>Studio PC</strong><small>Sending PC</small></div></div>
+                  <div class="demo-row"><span class="demo-phase">Ready</span><span class="percent" aria-hidden="true">0%</span><progress max="100" value="0" aria-label="Studio PC transfer progress">0%</progress></div>
+                  <div class="demo-controls"><button class="demo-button demo-toggle" type="button"><svg class="icon"><use href="#sync"/></svg><span>Start sync</span></button><button class="demo-stop" type="button" hidden><svg class="icon"><use href="#stop"/></svg>Stop sync</button></div>
+                </div>
+                <div class="demo-device" role="group" aria-label="Travel PC controls">
+                  <div class="demo-device-name"><svg class="icon"><use href="#monitor"/></svg><div><strong>Travel PC</strong><small>Receiving PC</small></div></div>
+                  <div class="demo-row"><span class="demo-phase">Ready</span><span class="percent" aria-hidden="true">0%</span><progress max="100" value="0" aria-label="Travel PC transfer progress">0%</progress></div>
+                  <div class="demo-controls"><button class="demo-button demo-toggle" type="button"><svg class="icon"><use href="#sync"/></svg><span>Start sync</span></button><button class="demo-stop" type="button" hidden><svg class="icon"><use href="#stop"/></svg>Stop sync</button></div>
+                </div>
+              </div>
+              <p class="demo-note">Try starting on either PC, pausing on one and resuming on the other.</p>
             </div>
-            <noscript><div class="screen well-dark"><img src="./media/progress.webp" width="1110" height="1360" alt="A BTWN transfer at 75 percent. Enable JavaScript to run the interactive preview."></div></noscript>
+            <details class="app-controls-preview"><summary>View the actual app's sync controls</summary><div class="screen well-dark"><img src="./media/progress.webp" width="1110" height="1360" loading="lazy" alt="BTWN 1.1.13 showing a 75 percent transfer with Pause sync and Stop sync controls."></div></details>
           </article>
           <article id="panel-drive" role="tabpanel" aria-labelledby="tab-drive">
             <div class="panel-copy"><h3>Take your chats anywhere.</h3><p>Choose a connected USB drive by name and available space. Export chats, available attachments and the sidebar, then plug the drive into another PC for automatic import.</p></div>
@@ -123,6 +138,19 @@
       </div>
     </section>
 
+    <section class="features section wrap" id="features" aria-labelledby="features-title">
+      <div class="section-head"><div><p class="section-kicker">BTWN 1.1.13</p><h2 id="features-title">Your work travels with you.</h2></div><p>Move between Windows PCs with the conversations, context and files you need to keep working.</p></div>
+      <div class="feature-grid">
+        <article class="feature"><div class="feature-icon cyan"><svg class="icon"><use href="#chat"/></svg></div><h3>Chats and sidebar</h3><p>Bring your saved conversations, archived chats, available inline images and linked attachments, project groups, names, icons and sidebar order.</p></article>
+        <article class="feature"><div class="feature-icon blue"><svg class="icon"><use href="#folder"/></svg></div><h3>Incremental project files</h3><p>Compare first and send missing files directly from registered project folders across drives. Preserve local edits and choose automatic or custom placement for new projects.</p></article>
+        <article class="feature"><div class="feature-icon violet"><svg class="icon"><use href="#sync"/></svg></div><h3>Sync your way</h3><p>Send, Receive or Automatic, which checks both directions about every two minutes. Paired PCs share progress, pause, resume and stop controls.</p></article>
+        <article class="feature"><div class="feature-icon cyan"><svg class="icon"><use href="#drive"/></svg></div><h3>Transfer offline</h3><p>Choose a detected USB drive by name and free space. Export chats, available attachments and sidebar metadata with checksum verification, then import on another PC without pairing.</p></article>
+        <article class="feature"><div class="feature-icon blue"><svg class="icon"><use href="#shield"/></svg></div><h3>Private, verified transfers</h3><p>Authenticated local discovery, pinned HTTPS and SHA-256 verification for network transfers. Keep receiver-only histories and files, with conflicting versions available for review.</p></article>
+        <article class="feature"><div class="feature-icon violet"><svg class="icon"><use href="#monitor"/></svg></div><h3>Make it yours</h3><p>Customize device names, types and icons. Choose light, dark or system appearance, reduce motion, and resize the dashboard and visual settings to fit your screen.</p></article>
+      </div>
+      <a class="guide-link feature-guide" href="https://github.com/iaMO3/BTWN#what-btwn-syncs">Read the complete feature and recovery guide <svg class="icon"><use href="#external"/></svg></a>
+    </section>
+
     <section class="setup section wrap" id="setup" aria-labelledby="setup-title">
       <div class="section-head"><div><p class="section-kicker">Getting started</p><h2 id="setup-title">Make the first handoff.</h2></div></div>
       <ol class="steps">
@@ -132,6 +160,7 @@
       </ol>
       <div class="panel-copy"><h3>Take your chats offline.</h3><p>Select a connected external drive using its name, letter and free space. Export saved chats, available attachments and your sidebar. Plug it into your other PC and open BTWN. The import starts when Codex is closed.</p></div>
       <a class="guide-link" href="https://github.com/iaMO3/BTWN#transfer-chats-offline-with-an-external-drive">External drive guide <svg class="icon"><use href="#external"/></svg></a>
+      <a class="guide-link" href="https://github.com/iaMO3/BTWN#sync-controls">Pause, resume and stop a sync <svg class="icon"><use href="#external"/></svg></a>
       <a class="guide-link" href="https://github.com/iaMO3/BTWN#troubleshooting">Setup help and conflict recovery <svg class="icon"><use href="#external"/></svg></a>
     </section>
     <section class="download wrap" id="download" aria-labelledby="download-title">
