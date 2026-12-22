@@ -1,10 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 284 54" width="284" height="54" role="img" aria-labelledby="title">
   <title id="title">Download BTWN for Windows x64</title>
-  <rect x=".5" y=".5" width="283" height="53" rx="26" fill="#095ec5" stroke="#4387dc"/>
-  <g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M28 16v16m-6-6 6 6 6-6m-16 9v3h20v-3"/>
-  </g>
-  <text x="48" y="32.8" fill="#fff" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="600">Download for Windows</text>
-  <rect x="228" y="14" width="39" height="26" rx="13" fill="#064792"/>
-  <text x="247.5" y="31" text-anchor="middle" fill="#fff" font-family="Segoe UI,Arial,sans-serif" font-size="12">x64</text>
+  <defs><linearGradient id="pill" x2="1" y2="1"><stop stop-color="#fff"/><stop offset=".58" stop-color="#eeeef7"/><stop offset="1" stop-color="#d4d8eb"/></linearGradient></defs>
+  <rect x=".5" y=".5" width="283" height="53" rx="26" fill="url(#pill)" stroke="#bac4dd"/>
+  <g fill="#161923" transform="translate(17 17)"><path d="M0 0h9v9H0zM11 0h9v9h-9zM0 11h9v9H0zM11 11h9v9h-9z"/></g>
+  <text x="48" y="32.8" fill="#161923" font-family="Segoe UI,Arial,sans-serif" font-size="15.5" font-weight="650">Download for Windows</text>
+  <rect x="233" y="14" width="34" height="26" rx="13" fill="#c9cee2"/>
+  <text x="250" y="31" text-anchor="middle" fill="#2b3041" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="600">x64</text>
 </svg>

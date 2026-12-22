@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 480" width="720" height="480" role="img" aria-labelledby="title desc">
+  <title id="title">Private, verified local transfers</title>
+  <desc id="desc">Two computers connected over an authenticated private local network, with pinned HTTPS and SHA-256 file verification.</desc>
+  <defs>
+    <radialGradient id="ambient"><stop stop-color="#315d9b" stop-opacity=".64"/><stop offset="1" stop-color="#0d101b" stop-opacity="0"/></radialGradient>
+    <linearGradient id="device" x2="1" y2="1"><stop stop-color="#293a57"/><stop offset="1" stop-color="#171e2c"/></linearGradient>
+    <linearGradient id="secure" x2="1" y2="1"><stop stop-color="#3b6aa6"/><stop offset="1" stop-color="#1a2e50"/></linearGradient>
+    <linearGradient id="line"><stop stop-color="#4b75ba" stop-opacity=".35"/><stop offset=".5" stop-color="#a4c7ff"/><stop offset="1" stop-color="#4b75ba" stop-opacity=".35"/></linearGradient>
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="19"/></filter>
+  </defs>
+  <rect width="720" height="480" rx="24" fill="#0c101a"/>
+  <ellipse cx="360" cy="230" rx="320" ry="210" fill="url(#ambient)"/>
+  <circle cx="360" cy="216" r="75" fill="#559dff" opacity=".25" filter="url(#glow)"/>
+  <g font-family="Geist,Segoe UI,Arial,sans-serif" fill="#e6edfa" text-anchor="middle">
+    <text x="360" y="84" font-size="23" font-weight="600">Your private local network</text>
+    <path d="M183 216h103M434 216h103" stroke="url(#line)" stroke-width="2.5"/>
+    <circle cx="232" cy="216" r="5" fill="#a8d7ff"/><circle cx="488" cy="216" r="5" fill="#a8d7ff"/>
+    <g transform="translate(76 163)">
+      <rect width="108" height="108" rx="27" fill="url(#device)" stroke="#acc8ff" stroke-opacity=".4" stroke-width="2"/>
+      <g transform="translate(28 27)" stroke="#c1d8ff" fill="none" stroke-width="3.2" stroke-linecap="round"><rect width="52" height="38" rx="6"/><path d="M26 38v12m-12 0h24"/></g>
+    </g>
+    <g transform="translate(536 163)">
+      <rect width="108" height="108" rx="27" fill="url(#device)" stroke="#acc8ff" stroke-opacity=".4" stroke-width="2"/>
+      <g transform="translate(25 27)" stroke="#c1d8ff" fill="none" stroke-width="3.2" stroke-linejoin="round"><rect x="7" width="44" height="36" rx="5"/><path d="M2 43h54l-6 7H8z"/></g>
+    </g>
+    <g transform="translate(286 142)">
+      <rect width="148" height="148" rx="43" fill="url(#secure)" stroke="#c0d9ff" stroke-opacity=".48" stroke-width="2"/>
+      <path d="m74 37 31 11v27c0 24-15 35-31 44-16-9-31-20-31-44V48z" stroke="#cfecff" fill="none" stroke-width="4" stroke-linejoin="round"/>
+      <path d="m58 77 11 11 22-25" stroke="#a1edcf" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text x="130" y="309" font-size="17" font-weight="550">This PC</text>
+    <text x="360" y="327" font-size="17" fill="#a8c6ff">Pinned HTTPS</text>
+    <text x="590" y="309" font-size="17" font-weight="550">Paired PC</text>
+    <rect x="238" y="381" width="244" height="43" rx="21.5" fill="#21334a" stroke="#93aaf1" stroke-opacity=".28"/>
+    <path d="m259 402 7 7 13-15" stroke="#78e4bb" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="376" y="408" font-size="16" font-weight="550">SHA-256 verified files</text>
+  </g>
+</svg>
