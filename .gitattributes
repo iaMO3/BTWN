@@ -1,3 +1,6 @@
-# Product documentation and packaged third-party license notices.
+# The GitHub Pages site and README artwork document the Rust desktop application.
 docs/** linguist-documentation=true
-installer/notices/** linguist-documentation=true
+assets/** linguist-documentation=true
+
+# Third-party and Rust standard-library license reports are bundled notices.
+installer/notices/** linguist-generated=true
