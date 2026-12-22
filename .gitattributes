@@ -1,0 +1,3 @@
+# Product documentation and packaged third-party license notices.
+docs/** linguist-documentation=true
+installer/notices/** linguist-documentation=true
