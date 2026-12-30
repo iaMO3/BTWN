@@ -648,16 +648,37 @@ pub fn project_source(
 }
 
 fn asset_references(path: &Path, references: &Regex) -> Result<Vec<Asset>> {
+    // Codex can leave a zero-filled tail in an interrupted context compaction.
+    // Match the envelope, never a nested type inside an actual message. Keep
+    // the original bytes in the snapshot and scan valid compactions as usual.
+    static COMPACTION: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(concat!(
+            r#"^\s*\{\s*(?:"timestamp"\s*:\s*"[^"\\]*"\s*,\s*)?"#,
+            r#"(?:"ordinal"\s*:\s*[0-9]+\s*,\s*)?"type"\s*:\s*"compacted"\s*,\s*"payload"\s*:"#
+        ))
+        .expect("valid Codex compaction header pattern")
+    });
     let mut assets = BTreeMap::new();
     let mut stream = input(path)?;
     let mut line = String::new();
+    let mut number = 0;
     while stream.read_line(&mut line)? != 0 {
+        number += 1;
+        if line.trim_end_matches(['\r', '\n']).ends_with('\0') && COMPACTION.is_match(&line) {
+            line.clear();
+            continue;
+        }
         if (line.contains("agent_message")
             || line.contains("user_message")
             || line.contains("response_item"))
             && (line.contains("](") || line.contains("path="))
         {
-            let value = serde_json::from_str::<Value>(&line)?;
+            let value = serde_json::from_str::<Value>(&line).with_context(|| {
+                format!(
+                    "Read chat attachments in {} at record {number}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                )
+            })?;
             collect_refs(&value["payload"], references, &mut assets);
         }
         line.clear();
@@ -2341,6 +2362,30 @@ fn apply_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_compaction_preserves_session_and_later_attachments() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.jsonl");
+        let re = Regex::new(r#"path="([^"]+)""#)?;
+        let mut bytes = br#"{"timestamp":"2026-12-17T17:22:26.371Z","ordinal":44817,"type":"compacted","payload":{"replacement_history":[{"type":"response_item","text":"path=\"C:/old.png\"","image":"data:image/png;base64,"#.to_vec();
+        bytes.extend_from_slice(b"\0\0\0\n");
+        bytes.extend_from_slice(
+            br#"{"type":"response_item","payload":{"text":"path=\"C:/new.png\""}}
+"#,
+        );
+        fs::write(&path, &bytes)?;
+        let found = asset_references(&path, &re)?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].original, r"C:\new.png");
+        assert_eq!(fs::read(&path)?, bytes);
+        fs::write(
+            &path,
+            b"{\"type\":\"response_item\",\"payload\":{\"type\":\"compacted\",\"text\":\"path=\0\n",
+        )?;
+        assert!(asset_references(&path, &re).is_err());
+        Ok(())
+    }
 
     #[test]
     #[ignore = "Requires an isolated Codex backup fixture and a connected test drive"]

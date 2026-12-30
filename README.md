@@ -8,18 +8,22 @@
   <a href="https://github.com/iaMO3/BTWN/releases/latest"><img src="assets/download-windows.svg" width="246" alt="Download BTWN for Windows x64"></a>
 </p>
 
-<p align="center"><a href="https://github.com/iaMO3/BTWN/releases/tag/v1.1.13"><strong>v1.1.13</strong></a> &nbsp;·&nbsp; Windows x64 &nbsp;·&nbsp; <a href="LICENSE.txt">MIT License</a></p>
+<p align="center"><a href="https://github.com/iaMO3/BTWN/releases/tag/v1.1.14"><strong>v1.1.14</strong></a> &nbsp;·&nbsp; Windows x64 &nbsp;·&nbsp; <a href="LICENSE.txt">MIT License</a></p>
 
 <p align="center"><a href="https://iamo3.github.io/BTWN/">Product website</a> &nbsp;·&nbsp; <a href="#first-time-setup">Quick start</a> &nbsp;·&nbsp; <a href="#your-work-travels-with-you">Features</a> &nbsp;·&nbsp; <a href="#sync-controls">Sync controls</a> &nbsp;·&nbsp; <a href="#build-from-source">Build from source</a></p>
 
-## What's new in 1.1.13
+## What's new in 1.1.14
+
+An interrupted Codex context compaction can leave a record ending in zero bytes. BTWN now skips that record during attachment scanning, preserves the original session file, and continues checking later messages. Update both PCs and start a new sync if the previous transfer failed.
+
+## Introduced in 1.1.13
 
 - **Pause, resume and stop.** Larger controls let you pause an active or queued network job, resume it on either connected PC, or stop it and start a new sync.
 - **Shared progress.** Both devices display the receiving PC's reported transfer progress. Verified content can be reused after an interruption.
 - **External drive mode.** Choose a connected USB drive using visual destination cards with its name, drive letter and free space, or browse to a destination.
 - **Refined interface.** Dedicated Network and External drive dashboards, responsive layouts, device icon previews, and visual transfer and appearance settings.
 
-[Download the latest release and see the full changelog](https://github.com/iaMO3/BTWN/releases/tag/v1.1.13).
+[Download the latest release and see the full changelog](https://github.com/iaMO3/BTWN/releases/tag/v1.1.14).
 
 ## A seamless handoff
 
@@ -226,7 +230,7 @@ cargo build --release --locked
 cargo test --release --locked
 ```
 
-Launch `target\release\between.exe`. Adjust the MSYS2 path if you installed it elsewhere. The default suite uses temporary test data and covers paired HTTPS transfer, interruption and resume, shared progress, incremental file selection, conflict preservation, attachment repair, external-drive reuse and responsive controls. The 1.1.13 release passed all 20 standard tests. The optional native restore test additionally needs the installed Codex app and a compatible disposable fixture supplied through `BETWEEN_RESTORE_SOURCE`.
+Launch `target\release\between.exe`. Adjust the MSYS2 path if you installed it elsewhere. The default suite uses temporary test data and covers paired HTTPS transfer, interruption and resume, shared progress, incremental file selection, conflict preservation, attachment repair, external-drive reuse and responsive controls. The 1.1.14 release passed all 20 standard tests. The optional native restore test additionally needs the installed Codex app and a compatible disposable fixture supplied through `BETWEEN_RESTORE_SOURCE`.
 
 To produce the MSI, install WiX Toolset 3.14.1 and point the packaging script at the directory containing `candle.exe` and `light.exe`. It builds the app and bundles the icon, quick-start guide, license, and third-party notices.
 
